@@ -101,6 +101,8 @@ class Prism:
         outlier_cut: float = 0.01,
         outlier_fraction: float = 0.1,
         pseudo_min: float = 1e-8,
+        strip_ensembl_version: bool = False,
+        disambiguate_states: bool = False,
     ) -> Prism:
         """Construct a ``Prism`` from raw count matrices (dense or ``scipy.sparse``)."""
         from .new_prism import new_prism
@@ -117,6 +119,8 @@ class Prism:
             outlier_cut=outlier_cut,
             outlier_fraction=outlier_fraction,
             pseudo_min=pseudo_min,
+            strip_ensembl_version=strip_ensembl_version,
+            disambiguate_states=disambiguate_states,
         )
 
     @classmethod
@@ -128,6 +132,11 @@ class Prism:
         cell_state_key: str | None = None,
         malignant_key: str | None = None,
         counts_layer: str | None = None,
+        use_raw: bool = False,
+        reference_layer: str | None = None,
+        mixture_layer: str | None = None,
+        check_raw_counts: bool = True,
+        chunk_size: int = 8192,
         **kwargs: Any,
     ) -> Prism:
         """Construct a ``Prism`` directly from reference and mixture ``AnnData`` objects."""
@@ -140,6 +149,11 @@ class Prism:
             cell_state_key=cell_state_key,
             malignant_key=malignant_key,
             counts_layer=counts_layer,
+            use_raw=use_raw,
+            reference_layer=reference_layer,
+            mixture_layer=mixture_layer,
+            check_raw_counts=check_raw_counts,
+            chunk_size=chunk_size,
             **kwargs,
         )
 

@@ -14,11 +14,22 @@ from scprism import EmbeddingResult, NMFControl, Prism, SCPrism, pp
 
 
 @dataclass
+class _MiniRaw:
+    X: np.ndarray
+    var: pd.DataFrame
+
+    @property
+    def var_names(self) -> pd.Index:
+        return self.var.index
+
+
+@dataclass
 class _MiniAnnData:
     X: np.ndarray
     obs: pd.DataFrame
     var: pd.DataFrame
     layers: dict[str, np.ndarray] = field(default_factory=dict)
+    raw: _MiniRaw | None = None
     obsm: dict[str, Any] = field(default_factory=dict)
     uns: dict[str, Any] = field(default_factory=dict)
 
@@ -36,6 +47,7 @@ class _MiniAnnData:
             obs=self.obs.copy(),
             var=self.var.copy(),
             layers={k: v.copy() for k, v in self.layers.items()},
+            raw=self.raw,
             obsm={k: v.copy() for k, v in self.obsm.items()},
             uns=dict(self.uns),
         )
@@ -332,3 +344,79 @@ def test_removed_top_level_imports_raise():
     for name in ("get_fraction", "get_exp", "update_theta", "learn_embedding", "cleanup_genes"):
         with pytest.raises(ImportError):
             exec(f"from scprism import {name}", {})
+
+
+def test_prism_from_counts_forwards_ensembl_and_disambiguate():
+    reference, cell_types, _, mixture, _, samples = _toy_counts()
+    ref_genes = [f"ENSG00000{i:06d}.1" for i in range(6)]
+    mix_genes = [f"ENSG00000{i:06d}.2" for i in range(6)]
+    shared_states = ["s_a", "s_b", "s_a", "s_b", "s_a", "s_b"]
+
+    prism = Prism.from_counts(
+        reference=reference,
+        cell_type_labels=cell_types,
+        cell_state_labels=shared_states,
+        mixture=mixture,
+        ref_gene_names=ref_genes,
+        mixture_gene_names=mix_genes,
+        sample_names=samples,
+        key="tumor",
+        outlier_cut=1.0,
+        strip_ensembl_version=True,
+        disambiguate_states=True,
+    )
+    assert prism.gene_names == tuple(f"ENSG00000{i:06d}" for i in range(6))
+    assert len(prism.phi_cell_state.cell_names) == 6
+    assert set(prism.map) == {"tumor", "T", "myeloid"}
+
+
+def test_prism_from_adata_forwards_use_raw_and_per_object_layers():
+    reference, cell_types, cell_states, mixture, genes, samples = _toy_counts()
+    ref_adata_raw = _MiniAnnData(
+        X=np.full_like(reference, 0.1),
+        obs=pd.DataFrame(
+            {"cell_type": cell_types, "cell_state": cell_states},
+            index=[f"c{i}" for i in range(6)],
+        ),
+        var=pd.DataFrame(index=["bad0", "bad1", "bad2", "bad3", "bad4", "bad5"]),
+        raw=_MiniRaw(X=reference.copy(), var=pd.DataFrame(index=genes)),
+    )
+    mix_adata_layer = _MiniAnnData(
+        X=np.full_like(mixture, 0.1),
+        obs=pd.DataFrame(index=samples),
+        var=pd.DataFrame(index=genes),
+        layers={"mix_counts": mixture.copy()},
+    )
+    prism_raw = Prism.from_adata(
+        ref_adata_raw,
+        mix_adata_layer,
+        cell_type_key="cell_type",
+        cell_state_key="cell_state",
+        use_raw=True,
+        mixture_layer="mix_counts",
+        outlier_cut=1.0,
+    )
+    assert prism_raw.gene_names == tuple(genes)
+
+    ref_adata_layer = _MiniAnnData(
+        X=np.full_like(reference, 0.1),
+        obs=pd.DataFrame(
+            {"cell_type": cell_types, "cell_state": cell_states},
+            index=[f"c{i}" for i in range(6)],
+        ),
+        var=pd.DataFrame(index=genes),
+        layers={"ref_counts": reference.copy()},
+    )
+    prism_layers = Prism.from_adata(
+        ref_adata_layer,
+        mix_adata_layer,
+        cell_type_key="cell_type",
+        cell_state_key="cell_state",
+        reference_layer="ref_counts",
+        mixture_layer="mix_counts",
+        outlier_cut=1.0,
+    )
+    assert prism_layers.gene_names == tuple(genes)
+    np.testing.assert_allclose(
+        prism_layers.phi_cell_type.phi, prism_raw.phi_cell_type.phi, rtol=0.0, atol=0.0
+    )
