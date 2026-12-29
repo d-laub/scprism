@@ -40,7 +40,6 @@ from .protocol import (
     SamplerBackend,
     SamplerResult,
     as_sorted_csr,
-    dense_rows,
     ensure_dense,
     normalize_deterministic_options,
     run_over_dense_chunks,
@@ -551,6 +550,34 @@ def sample_joint_conditional_instaprism(
     )
 
 
+def _validate_conditional_batch_inputs(
+    X: object,
+    phi: np.ndarray,
+    theta_fixed: np.ndarray,
+    fixed_mask: np.ndarray,
+) -> np.ndarray:
+    """Validate conditional batch inputs across all samples and return ``free_idx``."""
+    if phi.ndim != 2:
+        raise ValueError("phi must be 2-D")
+    K, G = phi.shape
+    N, X_G = X.shape  # type: ignore[attr-defined]
+    if X_G != G:
+        raise ValueError("X columns must match phi columns")
+    if theta_fixed.shape != (N, K):
+        raise ValueError("theta_fixed shape must match (N, K)")
+    if fixed_mask.shape != (K,):
+        raise ValueError("fixed_mask length must match phi rows")
+    if not bool(np.any(~fixed_mask)):
+        raise ValueError("at least one free theta entry is required")
+    if N > 0:
+        fixed_vals = theta_fixed[:, fixed_mask]
+        if bool(np.any(fixed_vals < 0.0)):
+            raise ValueError("fixed theta entries must be non-negative")
+        if bool(np.any(fixed_vals.sum(axis=1) > 1.0 + 1e-8)):
+            raise ValueError("fixed theta entries sum to more than one")
+    return np.flatnonzero(~fixed_mask)
+
+
 class InstaPrismBackend:
     """Deterministic InstaPrism-style fixed-point backend."""
 
@@ -683,7 +710,8 @@ class InstaPrismBackend:
         # CSR; dense input short-circuits to a single unchanged call.
         options = self.normalize_options(options)
         phi = np.asarray(phi, dtype=np.float64)
-        set_numba_threads(min(n_jobs, X.shape[0]))
+        use_par = n_jobs > 1 and X.shape[0] > 1 and _parallel_is_safe()
+        set_numba_threads(min(n_jobs, max(1, X.shape[0])) if use_par else 1)
         numba.set_parallel_chunksize(1)
 
         csr = as_sorted_csr(X)
@@ -753,7 +781,8 @@ class InstaPrismBackend:
         env_positive = psi_env[psi_env > 0.0]
         env_max_g = psi_env.max(axis=0) if psi_env.shape[0] else np.zeros(mixture.shape[1])
         env_min_pos = float(env_positive.min()) if env_positive.size else np.inf
-        set_numba_threads(min(n_jobs, max(1, mixture.shape[0])))
+        use_par = n_jobs > 1 and mixture.shape[0] > 1 and _parallel_is_safe()
+        set_numba_threads(min(n_jobs, max(1, mixture.shape[0])) if use_par else 1)
         numba.set_parallel_chunksize(1)
         csr = as_sorted_csr(mixture)
         if csr is not None:
@@ -848,9 +877,15 @@ class InstaPrismBackend:
         theta_fixed = np.asarray(theta_fixed, dtype=np.float64)
         fixed_mask = np.asarray(fixed_mask, dtype=bool)
 
-        _, _, _, _, free_idx, _ = _validate_conditional_inputs(
-            dense_rows(X, 0, 1)[0], phi, theta_fixed[0], fixed_mask
-        )
+        free_idx = _validate_conditional_batch_inputs(X, phi, theta_fixed, fixed_mask)
+        if X.shape[0] == 0:
+            K, G = phi.shape
+            return (
+                np.empty((0, G, K), dtype=np.float64),
+                np.empty((0, K), dtype=np.float64),
+                np.empty((0, K), dtype=np.float64),
+                0.0,
+            )
         csr = as_sorted_csr(X)
         if csr is not None:
             phi_gk = _phi_positive_gk(phi)
@@ -910,9 +945,15 @@ class InstaPrismBackend:
         theta_fixed = np.asarray(theta_fixed, dtype=np.float64)
         fixed_mask = np.asarray(fixed_mask, dtype=bool)
 
-        _, _, _, _, free_idx, _ = _validate_conditional_inputs(
-            dense_rows(X, 0, 1)[0], phi, theta_fixed[0], fixed_mask
-        )
+        free_idx = _validate_conditional_batch_inputs(X, phi, theta_fixed, fixed_mask)
+        if X.shape[0] == 0:
+            K, G = phi.shape
+            return (
+                np.zeros((G, K), dtype=np.float64),
+                np.empty((0, K), dtype=np.float64),
+                np.empty((0, K), dtype=np.float64),
+                0.0,
+            )
         csr = as_sorted_csr(X)
         if csr is not None:
             phi_gk = _phi_positive_gk(phi)

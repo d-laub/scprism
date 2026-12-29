@@ -573,6 +573,13 @@ class TorchGibbsBackend:
         self._seed(control)  # once for the whole call, not per chunk
         N = X.shape[0]
         K, G = phi.shape
+        if N == 0:
+            return (
+                np.empty((0, G, K), dtype=np.float64),
+                np.empty((0, K), dtype=np.float64),
+                np.empty((0, K), dtype=np.float64),
+                0.0,
+            )
         ti_all = prepare_theta_init(theta_init, N, K)
         phi_t = self._to(phi)
         itemsize = torch.finfo(self.dtype).bits // 8
@@ -669,6 +676,13 @@ class TorchGibbsBackend:
         self._seed(control)
         N = X.shape[0]
         K, G = phi.shape
+        if N == 0:
+            return (
+                np.empty((0, G, n_types), dtype=np.float64),
+                np.empty((0, K), dtype=np.float64),
+                np.empty((0, K), dtype=np.float64),
+                0.0,
+            )
         ti_all = prepare_theta_init(theta_init, N, K)
         phi_t = self._to(phi)
         s2t_t = torch.as_tensor(state_to_type, dtype=torch.int32, device=self.device)
@@ -909,6 +923,11 @@ class TorchGibbsBackend:
         self._seed(control)  # once for the whole call, not per chunk
         N = X.shape[0]
         K, G = phi.shape
+        if N == 0:
+            return (
+                np.empty((0, K), dtype=np.float64),
+                np.empty((0, K), dtype=np.float64),
+            )
         ti_all = prepare_theta_init(theta_init, N, K)
         phi_t = self._to(phi)
         itemsize = torch.finfo(self.dtype).bits // 8
@@ -998,6 +1017,11 @@ class TorchGibbsBackend:
         N, G = mixture.shape
         K_env = psi_env.shape[0]
         K = K_env + 1
+        if N == 0:
+            return (
+                np.empty((0, K), dtype=np.float64),
+                np.empty((0, K), dtype=np.float64),
+            )
         ti_all = prepare_theta_init(theta_init, N, K)
         psi_env_t = self._to(psi_env)  # (K_env, G), shared across chunks
         env_has_mass = psi_env_t.amax(dim=0) > 0  # (G,)
@@ -1575,6 +1599,11 @@ class TorchInstaPrismBackend:
         control = SimpleNamespace(**self.normalize_options(options))
         N = X.shape[0]
         K, G = phi.shape
+        if N == 0:
+            return (
+                np.empty((0, K), dtype=_numpy_dtype(self.dtype)),
+                np.empty((0, K), dtype=_numpy_dtype(self.dtype)),
+            )
         phi_t = self._to(phi)
         itemsize = torch.finfo(self.dtype).bits // 8
         bytes_per_sample = 5.0 * (G + K) * itemsize
@@ -1615,6 +1644,12 @@ class TorchInstaPrismBackend:
         """Batched tumor-mode final theta pass, chunked over N."""
         control = SimpleNamespace(**self.normalize_options(options))
         N, G = mixture.shape
+        if N == 0:
+            K = psi_env.shape[0] + 1
+            return (
+                np.empty((0, K), dtype=np.float64),
+                np.empty((0, K), dtype=np.float64),
+            )
         psi_env_t = self._to(psi_env)
         env_has_mass = psi_env_t.amax(dim=0) > 0
         env_all_pos = bool(env_has_mass.all())

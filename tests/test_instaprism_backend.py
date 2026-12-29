@@ -109,6 +109,63 @@ class TestConditional:
         np.testing.assert_allclose(theta, np.stack([r.theta for r in per_sample]), atol=1e-8)
         np.testing.assert_allclose(Z, np.stack([r.Z for r in per_sample]), atol=1e-6)
 
+    def test_batch_conditional_validates_all_rows(self):
+        import pytest
+
+        rng = np.random.default_rng(33)
+        phi, X, theta_fixed, fixed_mask = _make_conditional_batch(rng, N=3)
+        ctrl = dict(max_iter=10, alpha=1e-8, tol=0.0)
+        backend = _backend()
+
+        bad_neg = theta_fixed.copy()
+        bad_neg[1, 2] = -0.1
+        with pytest.raises(ValueError, match="non-negative"):
+            backend.run_all_joint_conditional(X, phi, ctrl, bad_neg, fixed_mask)
+        with pytest.raises(ValueError, match="non-negative"):
+            backend.run_all_joint_conditional_stats(X, phi, ctrl, bad_neg, fixed_mask)
+
+        bad_sum = theta_fixed.copy()
+        bad_sum[2, fixed_mask] = [0.5, 0.4, 0.3]
+        with pytest.raises(ValueError, match="sum to more than one"):
+            backend.run_all_joint_conditional(X, phi, ctrl, bad_sum, fixed_mask)
+        with pytest.raises(ValueError, match="sum to more than one"):
+            backend.run_all_joint_conditional_stats(X, phi, ctrl, bad_sum, fixed_mask)
+
+    def test_batch_conditional_empty_input(self):
+        rng = np.random.default_rng(34)
+        phi, _, _, fixed_mask = _make_conditional_batch(rng, N=1)
+        K, G = phi.shape
+        X_empty = np.empty((0, G), dtype=np.float64)
+        tf_empty = np.empty((0, K), dtype=np.float64)
+        ctrl = dict(max_iter=10, alpha=1e-8, tol=0.0)
+        backend = _backend()
+
+        Z, th, cv, elbo = backend.run_all_joint_conditional(
+            X_empty, phi, ctrl, tf_empty, fixed_mask
+        )
+        assert Z.shape == (0, G, K)
+        assert th.shape == (0, K)
+        assert cv.shape == (0, K)
+        assert elbo == 0.0
+
+        Z_gt, th_s, cv_s, elbo_s = backend.run_all_joint_conditional_stats(
+            X_empty, phi, ctrl, tf_empty, fixed_mask
+        )
+        assert Z_gt.shape == (G, K)
+        assert not np.any(Z_gt)
+        assert th_s.shape == (0, K)
+        assert cv_s.shape == (0, K)
+        assert elbo_s == 0.0
+
+
+def test_run_all_theta_only_empty_input():
+    rng = np.random.default_rng(35)
+    phi, _, _ = _make_batch(rng, N=1, K=3, G=20)
+    X_empty = np.empty((0, phi.shape[1]), dtype=np.float64)
+    th, cv = _backend().run_all_theta_only(X_empty, phi, dict(max_iter=10, alpha=1e-8))
+    assert th.shape == (0, 3)
+    assert cv.shape == (0, 3)
+
 
 class TestThreadCap:
     def test_run_all_joint_caps_threads_to_n(self, monkeypatch):

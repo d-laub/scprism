@@ -2270,3 +2270,49 @@ def test_instaprism_use_triton_none_auto_enables():
     assert be_none._use_triton is expected
     assert be_true._use_triton is expected
     assert be_false._use_triton is False
+
+
+@torch_only
+def test_torch_backends_empty_batch():
+    rng = np.random.default_rng(909)
+    K, G = 4, 24
+    phi = rng.dirichlet(np.ones(G), size=K)
+    X_empty = np.empty((0, G), dtype=np.float64)
+    psi_mal_empty = np.empty((0, G), dtype=np.float64)
+    psi_env = phi[:3]
+    s2t = np.array([0, 0, 1, 1], dtype=np.int32)
+
+    gibbs = TorchGibbsBackend(device="cpu", dtype=torch.float64)
+    g_opts = dict(chain_length=10, burn_in=5, thinning=1, seed=0)
+
+    Z, th, cv, elbo = gibbs.run_all_joint(X_empty, phi, g_opts)
+    assert Z.shape == (0, G, K)
+    assert th.shape == (0, K)
+    assert cv.shape == (0, K)
+    assert elbo == 0.0
+
+    Z_m, th_m, cv_m, elbo_m = gibbs.run_all_joint_merged(X_empty, phi, g_opts, s2t, n_types=2)
+    assert Z_m.shape == (0, G, 2)
+    assert th_m.shape == (0, K)
+    assert cv_m.shape == (0, K)
+    assert elbo_m == 0.0
+
+    th_o, cv_o = gibbs.run_all_theta_only(X_empty, phi, g_opts)
+    assert th_o.shape == (0, K)
+    assert cv_o.shape == (0, K)
+
+    th_t, cv_t = gibbs.run_all_theta_only_tumor(X_empty, psi_mal_empty, psi_env, g_opts)
+    assert th_t.shape == (0, K)
+    assert cv_t.shape == (0, K)
+
+    ip = TorchInstaPrismBackend(device="cpu", dtype=torch.float32)
+    ip_opts = dict(max_iter=10, tol=0.0, alpha=1e-8)
+
+    ip_th, ip_cv = ip.run_all_theta_only(X_empty, phi, ip_opts)
+    assert ip_th.shape == (0, K)
+    assert ip_cv.shape == (0, K)
+    assert ip_th.dtype == np.float32
+
+    ip_th_t, ip_cv_t = ip.run_all_theta_only_tumor(X_empty, psi_mal_empty, psi_env, ip_opts)
+    assert ip_th_t.shape == (0, K)
+    assert ip_cv_t.shape == (0, K)
