@@ -161,10 +161,12 @@ def _run_block(
             t_vec = tau if all_active else tau[active]
             t = t_vec[:, None]
             new = np.where(t > 0.0, t * e / s, 0.0)
+        delta: np.ndarray | None = None
         if tol > 0.0:
-            delta = np.abs(new - th_free).max(axis=1)
+            delta_arr = np.abs(new - th_free).max(axis=1)
             if tau is not None:
-                delta[(tau if all_active else tau[active]) <= 0.0] = 0.0
+                delta_arr[(tau if all_active else tau[active]) <= 0.0] = 0.0
+            delta = delta_arr
 
         if all_active:
             eta[:] = e
@@ -179,7 +181,7 @@ def _run_block(
             else:
                 th[:, free_idx] = new
                 theta[active] = th
-        if tol > 0.0:
+        if tol > 0.0 and delta is not None:
             active = active[~(delta < tol)]
             if active.size == 0:
                 break

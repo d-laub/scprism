@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from typing import Any, cast
 
 import numba
 import numpy as np
@@ -393,23 +394,23 @@ def optimize_psi_one_gamma(
     normalized_options = normalize_optimization_options(optimization_options)
     ctrl = rcgminu_options(normalized_options)
 
-    if int(ctrl["trace"]) == 0:
+    if int(cast(Any, ctrl["trace"])) == 0:
         phi_c = np.ascontiguousarray(phi, dtype=np.float64)
         with np.errstate(divide="ignore"):
             phi_log_c = np.ascontiguousarray(
                 np.where(phi_c > 0.0, np.log(np.where(phi_c > 0.0, phi_c, 1.0)), -np.inf),
                 dtype=np.float64,
             )
-        n_jobs = max(1, int(normalized_options["n_jobs"]))
+        n_jobs = max(1, int(cast(Any, normalized_options["n_jobs"])))
         with threadpool_limits(limits=n_jobs, user_api="blas"):
             opt_gamma, value, _ifn, _ig, _convergence = _rcgminu_mle_nb(
                 phi_c,
                 phi_log_c,
                 Z_tg,
                 Z_t,
-                int(ctrl["maxit"]),
-                float(ctrl["tol"]),
-                int(ctrl["maxNA"]),
+                int(cast(Any, ctrl["maxit"])),
+                float(cast(Any, ctrl["tol"])),
+                int(cast(Any, ctrl["maxNA"])),
                 _FLOAT64_EPS,
                 _FLOAT64_MAX,
             )

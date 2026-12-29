@@ -228,7 +228,11 @@ if _TORCH_AVAILABLE:
         )
 
         for start, end in _chunk_bounds(N, chunk_size):
-            X_t = X_t_cached[start:end] if use_cached_X else to_dev(dense_rows(X, start, end))
+            X_t = (
+                X_t_cached[start:end]
+                if (use_cached_X and X_t_cached is not None)
+                else to_dev(dense_rows(X, start, end))
+            )
             theta_t = torch.as_tensor(theta_NK[start:end], dtype=dtype, device=device)
             denom = torch.matmul(theta_t, phi_kg)  # (n, G)
             zero_denom = denom <= 0

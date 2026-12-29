@@ -47,7 +47,9 @@ class RefTumor:
     def __post_init__(self) -> None:
         if self.psi_mal.shape[1] != self.psi_env.shape[1]:
             raise ValueError("psi_mal and psi_env gene dimensions do not match")
-        if min(float(self.psi_mal.min()), float(self.psi_env.min())) < 0:
+        if (self.psi_mal.size > 0 and float(self.psi_mal.min()) < 0) or (
+            self.psi_env.size > 0 and float(self.psi_env.min()) < 0
+        ):
             raise ValueError("reference contains negative values")
         if len(self.sample_names) != self.psi_mal.shape[0]:
             raise ValueError("sample_names length must match psi_mal rows")

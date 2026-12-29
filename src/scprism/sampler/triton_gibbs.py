@@ -488,6 +488,9 @@ if _TRITON_AVAILABLE:
             th_old = tl.load(theta_ptr + off, mask=km, other=0.0).to(tl.float64)
             th64 = tl.where(is_free, th_free, th_old)
         else:
+            is_fixed = tl.zeros((BLOCK_K,), dtype=tl.int1)
+            is_free = km
+            tau = 1.0
             a = tl.where(km, z + alpha, 0.0)
             lg = _log_gamma_f64(a, seed + n * _KEY_STRIDE_C, k)
             lg = tl.where(km, lg, -float("inf"))
@@ -519,7 +522,9 @@ if _TRITON_AVAILABLE:
                     lth_free = libdevice.log(tl.maximum(tau, 1e-300)) + lg - log_norm_free
                     free_active = is_free & (tau > 0.0)
                     fixed_pos = km & is_fixed & (th64 > 0.0)
-                    lth_fixed = tl.where(fixed_pos, libdevice.log(tl.where(fixed_pos, th64, 1.0)), 0.0)
+                    lth_fixed = tl.where(
+                        fixed_pos, libdevice.log(tl.where(fixed_pos, th64, 1.0)), 0.0
+                    )
                     lth = tl.where(free_active, lth_free, lth_fixed)
                     active_elbo = free_active | fixed_pos
                     step_elbo = -lf + tl.sum(
@@ -722,7 +727,9 @@ if _TRITON_AVAILABLE:
                 else:
                     phi_k = tl.load(phi_row + k * G, mask=gm, other=0.0).to(tl.float32)
                 w = phi_k * th
-                pk = tl.minimum(tl.maximum(tl.div_rn(w, tl.maximum(p_rem, 1.1754944e-38)), 0.0), 1.0)
+                pk = tl.minimum(
+                    tl.maximum(tl.div_rn(w, tl.maximum(p_rem, 1.1754944e-38)), 0.0), 1.0
+                )
                 d = _binomial(rem, pk, key_n + k * _KEY_STRIDE_C, g)
                 d_sum = tl.sum(d, axis=0)
                 if d_sum > 0.0:

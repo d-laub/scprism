@@ -34,8 +34,12 @@ try:
     from scprism.sampler.triton_kernels import triton_kernels_supported
 
     _HAS_TORCH = True
-    _HAS_TRITON = bool(torch.cuda.is_available() and triton_kernels_supported(torch.device("cuda")))
-    _HAS_CUDA_EXT = bool(torch.cuda.is_available() and cuda_ext.cuda_ext_supported(torch.device("cuda")))
+    _HAS_TRITON = bool(
+        torch.cuda.is_available() and triton_kernels_supported(torch.device("cuda"))
+    )
+    _HAS_CUDA_EXT = bool(
+        torch.cuda.is_available() and cuda_ext.cuda_ext_supported(torch.device("cuda"))
+    )
 except ImportError:  # pragma: no cover
     _HAS_TORCH = False
     _HAS_TRITON = False

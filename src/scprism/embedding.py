@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Mapping
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pandas as pd
@@ -193,7 +193,7 @@ def _update_eta(
     optimization_options: Mapping[str, object],
     progress: bool,
 ) -> tuple[np.ndarray, float]:
-    prior_num = -1.0 / (2.0 * float(optimization_options["sigma"]) ** 2)
+    prior_num = -1.0 / (2.0 * float(cast(Any, optimization_options["sigma"])) ** 2)
     return optimize_psi(
         eta_prior,
         Z_tumor,
@@ -400,8 +400,8 @@ def learn_embedding(
             # warm-start the conditional Gibbs chain while leaving ``omega``
             # unchanged for R BayesPrism convention parity.
             map_opts = dict(normalized_inference)
-            map_opts["max_iter"] = max(1000, int(map_opts.get("max_iter", 1000)))
-            prev_tol = float(map_opts.get("tol", 0.0))
+            map_opts["max_iter"] = max(1000, int(cast(Any, map_opts.get("max_iter", 1000))))
+            prev_tol = float(cast(Any, map_opts.get("tol", 0.0)))
             map_opts["tol"] = 1e-6 if prev_tol <= 0.0 else min(prev_tol, 1e-6)
             map_joint = _run_embedding_e_step(
                 X=scp_result.prism.mixture,
@@ -430,7 +430,7 @@ def learn_embedding(
         cv_options_used = _normalize_backend_options(cv_backend_obj, selected_cv_opts)
         if reference.pseudo_min == 0.0:
             cv_options_used = dict(cv_options_used)
-            cv_options_used["alpha"] = max(1.0, float(cv_options_used["alpha"]))
+            cv_options_used["alpha"] = max(1.0, float(cast(Any, cv_options_used["alpha"])))
         cv_joint = _run_embedding_e_step(
             X=scp_result.prism.mixture,
             eta=eta_post,

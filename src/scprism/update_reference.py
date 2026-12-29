@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any, cast
+
 import numpy as np
 
 from .optimization.map_optim import (
@@ -61,7 +63,7 @@ def update_reference(
     normalized_options = normalize_optimization_options(optimization_options)
     phi = phi_prime.phi
     cell_type_list = list(map.keys())
-    prior_num = -1.0 / (2.0 * float(normalized_options["sigma"]) ** 2)
+    prior_num = -1.0 / (2.0 * float(cast(Any, normalized_options["sigma"])) ** 2)
     mal_idx = cell_type_list.index(key) if key is not None else -1
 
     if Z_gt is None:

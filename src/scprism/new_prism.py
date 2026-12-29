@@ -453,6 +453,7 @@ def new_prism(
     # dtype (e.g. float32/int32) so ``collapse`` accumulates directly into
     # float64 (K, G) without duplicating a large scRNA-seq CSR data buffer.
     if scipy.sparse.issparse(reference):
+        assert isinstance(reference, (scipy.sparse.spmatrix, scipy.sparse.sparray))
         if reference.format != "csr":
             reference = reference.tocsr()
     else:

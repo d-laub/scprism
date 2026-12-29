@@ -8,8 +8,8 @@ from typing import Any, NamedTuple, Protocol, runtime_checkable
 import numpy as np
 
 _ALLOCATION_SAMPLERS = frozenset({"exact", "poisson"})
-InferenceOptions = Mapping[str, object]
-NormalizedInferenceOptions = dict[str, object]
+InferenceOptions = Mapping[str, Any]
+NormalizedInferenceOptions = dict[str, Any]
 
 
 # One densified row-block for the non-chunking (NumPy/Numba) backends. 1 GiB
@@ -20,7 +20,7 @@ _CPU_DENSE_CHUNK_BYTES = 1024**3
 
 
 def dense_chunk_bounds(
-    X: "object",
+    X: Any,
     itemsize: int = 8,
     budget: int = _CPU_DENSE_CHUNK_BYTES,
 ) -> "list[tuple[int, int]]":
@@ -39,7 +39,7 @@ def dense_chunk_bounds(
 
 
 def run_over_dense_chunks(
-    X: "object",
+    X: Any,
     call: "Callable[[np.ndarray], tuple[Any, ...]]",
     combine: "tuple[str, ...]",
 ) -> "tuple[Any, ...]":
@@ -69,7 +69,7 @@ def run_over_dense_chunks(
     return tuple(merged)
 
 
-def as_sorted_csr(X: "object") -> "object | None":
+def as_sorted_csr(X: Any) -> Any:
     """``X`` as a CSR matrix with ascending column indices, or ``None``.
 
     Returns ``None`` for dense input, which is the signal to take the dense
@@ -88,7 +88,7 @@ def as_sorted_csr(X: "object") -> "object | None":
     return csr
 
 
-def dense_rows(X: "object", start: int, end: int) -> "np.ndarray":
+def dense_rows(X: Any, start: int, end: int) -> "np.ndarray":
     """Dense rows ``[start, end)`` of a mixture that may be scipy-sparse.
 
     Exists so a chunked backend never needs the *whole* mixture dense. At
@@ -105,7 +105,7 @@ def dense_rows(X: "object", start: int, end: int) -> "np.ndarray":
     return block.toarray() if hasattr(block, "toarray") else block
 
 
-def ensure_dense(X: "object") -> "np.ndarray":
+def ensure_dense(X: Any) -> "np.ndarray":
     """Whole-matrix densification, for backends that do not chunk.
 
     The NumPy/Numba deterministic backends consume the full mixture at once,

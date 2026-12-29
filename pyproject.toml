@@ -64,7 +64,7 @@ dev = [
     "pytest>=7",
     "pytest-cov",
     "ruff",
-    "mypy",
+    "pyrefly>=1.5",
     "pre-commit",
     "matplotlib>=3.7",
     # Notebook kernel for the tutorials under notebooks/ (VS Code, JupyterLab).
@@ -111,7 +111,27 @@ select = ["E", "F", "I"]
 [tool.ruff.lint.per-file-ignores]
 "src/scprism/sampler/torch_backend.py" = ["F401"]
 
-[tool.mypy]
-mypy_path = "src"
-strict = true
-ignore_missing_imports = true
+[tool.pyrefly]
+project-includes = ["src"]
+search-path = ["src"]
+use-ignore-files = false
+replace-imports-with-any = [
+    "joblib",
+    "joblib.*",
+    "numba",
+    "numba.*",
+    "scipy",
+    "scipy.*",
+    "sklearn",
+    "sklearn.*",
+    "threadpoolctl",
+    "threadpoolctl.*",
+    "tqdm",
+    "tqdm.*",
+    "triton",
+    "triton.*",
+]
+
+[[tool.pyrefly.sub-config]]
+matches = "src/scprism/sampler/triton_*.py"
+errors = { implicit-any-parameter = false, implicit-any-lambda = false }

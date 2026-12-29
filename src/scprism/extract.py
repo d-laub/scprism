@@ -208,6 +208,7 @@ def _validate_count_matrix(
 ) -> tuple[np.ndarray | scipy.sparse.csr_matrix | scipy.sparse.csr_array, bool]:
     """Validate sc_dat without densifying sparse inputs."""
     if scipy.sparse.issparse(sc_dat):
+        assert isinstance(sc_dat, (scipy.sparse.spmatrix, scipy.sparse.sparray))
         csr = sc_dat if sc_dat.format == "csr" else sc_dat.tocsr()
         if csr.ndim != 2:
             raise ValueError("sc_dat must be a 2-D cell-by-gene matrix")
@@ -334,7 +335,7 @@ def get_exp_stat(
     state_to_idx = {state: idx for idx, state in enumerate(state_list)}
     state_stats: dict[str, tuple[np.ndarray, np.ndarray, int]] = {}
     if is_sparse:
-        assert scipy.sparse.issparse(counts) and counts.format == "csr"
+        assert isinstance(counts, (scipy.sparse.csr_matrix, scipy.sparse.csr_array))
         row_state = np.array([state_to_idx[s] for s in cell_states], dtype=np.int64)
         state_counts = np.bincount(row_state, minlength=len(state_list)).astype(np.int64)
         inv_scale = np.ascontiguousarray(median_lib_size / lib_size, dtype=np.float64)

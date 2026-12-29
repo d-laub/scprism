@@ -31,6 +31,8 @@ a correctness/performance reference the fused kernel is tested against.
 
 from __future__ import annotations
 
+from typing import Any
+
 from ._torch_optional import torch
 
 try:
@@ -39,6 +41,8 @@ try:
 
     _TRITON_AVAILABLE = True
 except ImportError:
+    triton: Any = None
+    tl: Any = None
     _TRITON_AVAILABLE = False
 
 _MIN_TRITON_CC = (7, 0)

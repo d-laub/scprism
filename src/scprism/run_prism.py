@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 import warnings
 from collections.abc import Callable, Mapping, Sequence
-from typing import NamedTuple, cast
+from typing import Any, NamedTuple, cast
 
 import numpy as np
 from joblib import Parallel, delayed
@@ -245,7 +245,7 @@ def _control_param(
     backend_resolution: _BackendResolution,
     keep_cell_type_z: bool = True,
 ) -> dict[str, object]:
-    control = {
+    control: dict[str, object] = {
         "inference_options": dict(inference_options),
         "optimization_options": dict(optimization_options),
         "update_gibbs": update_gibbs,
@@ -278,7 +278,7 @@ def _method_options(
     K: int,
 ) -> Mapping[str, object] | None:
     if method == "instaprism":
-        options = {"max_iter": max(100, 2 * K), "tol": 0.0, "alpha": 1e-8}
+        options: dict[str, object] = {"max_iter": max(100, 2 * K), "tol": 0.0, "alpha": 1e-8}
         if inference_options is not None:
             options.update(inference_options)
         return options
@@ -330,7 +330,7 @@ def _run_final_inference(
 
     if isinstance(reference, RefPhi):
         if theta_init is not None and _accepts_kwarg(backend.run_all_theta_only, "theta_init"):
-            theta_NK, theta_cv_NK = backend.run_all_theta_only(
+            theta_NK, theta_cv_NK = cast(Any, backend).run_all_theta_only(
                 mixture,
                 reference.phi,
                 inference_options,
@@ -383,7 +383,7 @@ def _run_final_inference(
                 nonzero = phi_n.max(axis=0) > 0
                 mix_n = dense_rows(mixture, n, n + 1)[0][nonzero]
                 if pass_init and theta_init is not None:
-                    return backend.sample_theta_only(
+                    return cast(Any, backend).sample_theta_only(
                         mix_n,
                         phi_n[:, nonzero],
                         inference_options,
@@ -859,7 +859,7 @@ def run_prism(
 
     if prism.phi_cell_state.pseudo_min == 0.0:
         normalized_inference = dict(normalized_inference)
-        normalized_inference["alpha"] = max(1.0, float(normalized_inference["alpha"]))
+        normalized_inference["alpha"] = max(1.0, float(cast(Any, normalized_inference["alpha"])))
 
     final_backend_obj = backend_obj
     final_inference = normalized_inference
@@ -887,7 +887,7 @@ def run_prism(
         final_inference = _normalize_backend_options(final_backend_obj, selected_final)
         if prism.phi_cell_state.pseudo_min == 0.0:
             final_inference = dict(final_inference)
-            final_inference["alpha"] = max(1.0, float(final_inference["alpha"]))
+            final_inference["alpha"] = max(1.0, float(cast(Any, final_inference["alpha"])))
 
     phases = ["initial inference"]
     if update_gibbs:
@@ -934,8 +934,8 @@ def run_prism(
                 # launching the Stage-3 Gibbs chain, eliminating uniform-start
                 # burn-in even on correlated references.
                 map_opts = dict(normalized_inference)
-                map_opts["max_iter"] = max(1000, int(map_opts.get("max_iter", 1000)))
-                prev_tol = float(map_opts.get("tol", 0.0))
+                map_opts["max_iter"] = max(1000, int(cast(Any, map_opts.get("max_iter", 1000))))
+                prev_tol = float(cast(Any, map_opts.get("tol", 0.0)))
                 map_opts["tol"] = 1e-6 if prev_tol <= 0.0 else min(prev_tol, 1e-6)
                 map_post = _run_final_inference(
                     reference=psi,
@@ -1054,7 +1054,7 @@ def update_theta(
     normalized_inference = _normalize_backend_options(backend_obj, selected_inference)
     if scp_result.prism.phi_cell_state.pseudo_min == 0.0:
         normalized_inference = dict(normalized_inference)
-        normalized_inference["alpha"] = max(1.0, float(normalized_inference["alpha"]))
+        normalized_inference["alpha"] = max(1.0, float(cast(Any, normalized_inference["alpha"])))
     selected_optimization = (
         optimization_options
         if optimization_options is not None

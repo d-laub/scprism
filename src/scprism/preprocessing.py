@@ -124,7 +124,7 @@ def collapse(
     row_group, valid_labels, valid_indices, group_indices = _build_label_groups(labels, n_rows)
 
     n_groups = len(valid_labels)
-    if scipy.sparse.issparse(ref) and ref.format == "csr":
+    if isinstance(ref, (scipy.sparse.csr_matrix, scipy.sparse.csr_array)):
         collapsed = _collapse_csr_nb(
             ref.indptr, ref.indices, ref.data, row_group, n_groups, ref.shape[1]
         )
@@ -288,6 +288,7 @@ def _bulk_outlier_keep_mask(
 ) -> np.ndarray:
     """Boolean mask of bulk genes passing the outlier filter (True = keep)."""
     if scipy.sparse.issparse(mixture):
+        assert isinstance(mixture, (scipy.sparse.spmatrix, scipy.sparse.sparray))
         # Sparse route: ``sum(axis=1)`` yields a matrix and takes no
         # ``keepdims``, and ``mixture / row_sums`` would densify. ``multiply``
         # by the reciprocal keeps the CSR, and only stored values can exceed a

@@ -215,6 +215,9 @@ if _TORCH_AVAILABLE:
             else:
                 theta = torch.full((N, K), 1.0 / K, device=device, dtype=torch.float32)
             free_sel: "slice | torch.Tensor | None" = None
+            tau32: "torch.Tensor | None" = None
+            K_free = K
+            tau_has_free = False
         else:
             theta_fixed, fixed_mask, free_idx, tau = conditional
             tau32 = tau.to(torch.float32).unsqueeze(1)  # (N, 1)

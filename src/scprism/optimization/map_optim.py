@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping
+from typing import Any, cast
 
 import numba
 import numpy as np
@@ -526,8 +527,8 @@ def optimize_psi(
     Z_t = Z_gt.sum(axis=0)  # (T,)
     ctrl = rcgminu_options(normalized_options)
 
-    if int(ctrl["trace"]) == 0:
-        n_jobs = int(normalized_options["n_jobs"])
+    if int(cast(Any, ctrl["trace"])) == 0:
+        n_jobs = int(cast(Any, normalized_options["n_jobs"]))
         phi_c = np.ascontiguousarray(phi, dtype=np.float64)
         with np.errstate(divide="ignore"):
             phi_log_c = np.ascontiguousarray(
@@ -543,9 +544,9 @@ def optimize_psi(
                 Z_gt_c,
                 Z_t_c,
                 float(prior_num),
-                int(ctrl["maxit"]),
-                float(ctrl["tol"]),
-                int(ctrl["maxNA"]),
+                int(cast(Any, ctrl["maxit"])),
+                float(cast(Any, ctrl["tol"])),
+                int(cast(Any, ctrl["maxNA"])),
                 _FLOAT64_EPS,
                 _FLOAT64_MAX,
             )
@@ -557,9 +558,9 @@ def optimize_psi(
                 Z_gt_c,
                 Z_t_c,
                 float(prior_num),
-                int(ctrl["maxit"]),
-                float(ctrl["tol"]),
-                int(ctrl["maxNA"]),
+                int(cast(Any, ctrl["maxit"])),
+                float(cast(Any, ctrl["tol"])),
+                int(cast(Any, ctrl["maxNA"])),
                 _FLOAT64_EPS,
                 _FLOAT64_MAX,
             )
@@ -581,7 +582,7 @@ def optimize_psi(
                 prior_num=prior_num,
             )
 
-        results = Parallel(n_jobs=int(normalized_options["n_jobs"]), backend="loky")(
+        results = Parallel(n_jobs=int(cast(Any, normalized_options["n_jobs"])), backend="loky")(
             delayed(_run_one)(t)
             for t in progress_mod.iter_progress(
                 range(T), enabled=progress, total=T, desc="optimize reference"
