@@ -166,7 +166,14 @@ silenced.
   the batched dense fixed point and uses Numba threads over samples for sparse
   CSR input, tumor final theta, and expected-`Z` reconstruction.
 - **Torch inference** ignores `n_jobs` (GPU kernels or PyTorch intra-op CPU
-  threads handle inference parallelism).
+  threads handle inference parallelism). Note that `update_reference` (and each
+  EM cycle's `eta` update in `learn_embedding`) still runs on CPU with Numba
+  threads, so raising `n_jobs` still speeds up GPU workflows.
+
+Numba thread counts are capped at `NUMBA_NUM_THREADS`. When `torch` is loaded
+or importable, `scprism` pins Numba's threading layer to `workqueue` to avoid
+OpenMP collisions (see
+[Numba and Torch in one process](testing_and_benchmarking.md#numba-and-torch-in-one-process)).
 
 `n_jobs` passed to `prism.run()` overrides any `"n_jobs"` key inside
 `optimization_options`.
@@ -244,14 +251,17 @@ What each backend does with it:
 | backend | behaviour with a sparse mixture |
 | --- | --- |
 | `torch_*` (CPU/CUDA/MPS) | Densifies **one chunk at a time**; peak host memory is one chunk rather than the full matrix. |
+| `bayesprism` (NumPy/Numba) | Densifies **one row-block at a time** (~1 GiB budget via `run_over_dense_chunks`); peak host memory is one block rather than the full matrix. |
 | `instaprism` (NumPy/Numba) | Runs **zero-densification CSR kernels** over stored entries across joint, theta-only, tumor-mode, and conditional embedding passes (with worker-local `Z_gt` accumulators) — nothing is densified, and output matches the dense path. |
 
 Passing a dense array keeps the standard dense path in all cases.
 
 ### `chunk_size` (Torch backends)
 
-Torch backends process samples in chunks targeting a **fixed 256 MiB working
-set per chunk** by default (`chunk_size=None`), or a user-pinned integer sample
+On CUDA, Torch backends process samples in chunks targeting a **fixed 256 MiB
+working set per chunk** by default (`chunk_size=None`), capped at 60% of free
+CUDA memory (`torch.cuda.mem_get_info`). On CPU and MPS, `chunk_size=None`
+uses a fixed **20,000 samples per chunk**. You can also pin an integer sample
 count:
 
 ```python
@@ -441,19 +451,35 @@ over stored nonzeros via Welford/Chan updates without densifying the full
 matrix). Returns one `DataFrame` per cell type with `pval_up_min` and `min_lfc`
 columns, ready for `pp.select_marker()`.
 
-- `pp.cleanup_genes()` filters configured gene groups and genes expressed in too
-  few reference rows. Pass `custom_genelist={group_name: [gene_ids...]}` to
-  filter by your own group→gene mapping instead of the vendored human/mouse
-  table (`species` is ignored when this is given).
-- `pp.select_gene_type()` retains broad GENCODE categories such as
-  `"protein_coding"`, `"pseudogene"`, and `"lincRNA"`. Pass
-  `custom_gene_categories={gene_id: category}` to filter by your own
-  categorization instead of the vendored GENCODE v22 table.
-- `pp.select_marker()` filters a reference to markers passing `pval_up_min` and
-  `min_lfc` thresholds in the output of `pp.get_exp_stat()`.
+- `pp.cleanup_genes(input, gene_names, input_type, species, gene_group, exp_cells=1, custom_genelist=None)`
+  filters configured gene groups (`"other_Rb"`, `"chrM"`, `"chrX"`, `"chrY"`,
+  `"Rb"`, `"Mrp"`, `"act"`, `"hb"`, `"MALAT1"`) and genes expressed in fewer
+  than `exp_cells` reference rows (`input_type` is `"count.matrix"` or `"GEP"`,
+  with `exp_cells` clamped to `<= 1` for `"GEP"`; `species` is `"hs"` or
+  `"mm"`). Gene names are upper-cased for lookup; when >80% start with `"ENS"`,
+  Ensembl version suffixes (e.g., `.12`) are stripped automatically. Pass
+  `custom_genelist={group_name: [gene_ids...]}` to filter by your own
+  group→gene mapping instead of the vendored human/mouse table (`species` is
+  ignored when this is given).
+- `pp.select_gene_type(input, gene_names, gene_type, custom_gene_categories=None)`
+  retains broad GENCODE v22 categories (`"protein_coding"`, `"pseudogene"`,
+  `"lincRNA"`). Lookup against the vendored **human** GENCODE v22 table is
+  **case-sensitive** and strips Ensembl version suffixes only when >80% of
+  `gene_names` start with `"ENS"`. Pass `custom_gene_categories={gene_id: category}`
+  to filter by your own categorization (e.g., for mouse or custom genomes).
+- `pp.select_marker(sc_dat, gene_names, stat, pval_max=0.01, lfc_min=0.1)`
+  filters a reference to markers passing `pval_up_min < pval_max` and
+  `min_lfc > lfc_min` in the output of `pp.get_exp_stat()`.
 
 These helpers return filtered matrices and gene names; they do not mutate the
 input arrays.
+
+> **Ensembl IDs vs. gene symbols:** `Prism.from_counts()` and
+> `Prism.from_adata()` intersect reference and mixture gene names by **exact
+> string match** — they do not strip Ensembl version suffixes or convert between
+> symbols and Ensembl IDs. Make sure both matrices use the same identifier
+> system and versioning convention beforehand (e.g., strip `.12` suffixes with
+> `[g.split(".")[0] for g in genes]`).
 
 ## Tumor embedding
 
@@ -468,23 +494,38 @@ the compute backend from `res`.
 embedding = res.learn_embedding(
     eta_prior=eta_prior,
     cycle=50,
-    method="fixed_point",      # default: constrained fixed-point E-step
-    backend=None,              # inherits res's compute backend
+    inference_options=None,
+    optimization_options=None,
+    em_result=None,
+    compute_elbo=False,
     compute_cv=False,          # set True for post-convergence Gibbs omega_cv
     cv_inference_options=None, # optional Gibbs options for the CV pass
+    method="fixed_point",      # default when method=None
+    backend=None,              # inherits res's compute backend
     n_jobs=4,
+    progress=False,
 )
 ```
 
-`res.learn_embedding_nmf()` initializes the prior with scikit-learn NMF and then
-runs the same conditional EM workflow:
+`res.learn_embedding_nmf()` initializes the prior with scikit-learn NMF (controlled
+by `NMFControl(nrun=200, seed=123, init="nndsvda", max_iter=1000, solver="full", batch_size=1024)`)
+and then runs the same conditional EM workflow:
 
 ```python
 embedding = res.learn_embedding_nmf(
     n_programs=5,
     cycle=50,
+    inference_options=None,
+    optimization_options=None,
+    nmf_control=None,          # optional NMFControl instance
+    em_result=None,
+    compute_elbo=False,
     compute_cv=True,           # optional: single Gibbs pass at convergence for omega_cv
+    cv_inference_options=None,
+    method=None,               # defaults to "fixed_point"
+    backend=None,
     n_jobs=4,
+    progress=False,
 )
 ```
 
@@ -551,11 +592,27 @@ prism = Prism.from_adata(
 ```
 
 If `counts_layer=None`, a guard rejects `.X` matrices whose maximum is at most
-one because they are likely normalized rather than raw counts. Sparse matrices
-are preserved without premature densification.
+one because they are likely normalized rather than raw counts. This guard is
+skipped when `counts_layer` is specified. Sparse matrices are preserved without
+premature densification.
+
+> **CELLxGENE / Scanpy `adata.raw.X`:** `Prism.from_adata()` reads only `.X`
+> (when `counts_layer=None`) or `.layers[counts_layer]`; it does **not** fall
+> back to `adata.raw.X`. If your `.h5ad` stores log-normalized values in `.X`
+> and raw counts in `.raw.X`, pass `reference_adata.raw.to_adata()` (or copy
+> raw counts into `.layers["counts"]` and pass `counts_layer="counts"`).
+>
+> **Backed `.h5ad` files:** `scprism` does not stream backed `AnnData`
+> matrices (`anndata.read_h5ad(..., backed="r")`). Ingestion converts `.X` /
+> `.layers[counts_layer]` via `scipy.sparse.csr_matrix(...)` (if sparse) or
+> `np.asarray(..., dtype=np.float64)` (if dense), materializing the matrix in
+> host RAM. Subset large backed datasets before calling `Prism.from_adata()`.
 
 `res.to_adata()` returns a copy with labeled theta matrices in `.obsm` and
-metadata, initial `Z`, and optional embedding outputs in `.uns`.
+metadata, initial `Z`, and optional embedding outputs in `.uns`. Note that
+exporting `scprism_initial_cell_type_Z` rebuilds `Z` on demand for InstaPrism
+results (and raises if `method="bayesprism"` was run with
+`keep_cell_type_z=False`).
 
 ```python
 adata_out = res.to_adata(
@@ -574,10 +631,20 @@ from `posterior_initial_cell_type`.
 | --- | --- | --- |
 | `.obsm` | `scprism_theta` | Initial or final cell-type fractions |
 | `.obsm` | `scprism_theta_cv` | Matching coefficient of variation |
+| `.uns` | `scprism_theta_source` | `"final"` or `"initial"` |
+| `.uns` | `scprism_theta_cell_types` | Cell-type names matching `scprism_theta` columns |
+| `.uns` | `scprism_gene_names` | Aligned gene names |
 | `.uns` | `scprism_initial_cell_type_Z` | Per-type samples-by-genes DataFrames |
+| `.uns` | `scprism_initial_cell_type_gene_names` | Gene names for `scprism_initial_cell_type_Z` |
+| `.uns` | `scprism_initial_cell_type_cell_types` | Cell-type names for `scprism_initial_cell_type_Z` |
 | `.obsm` | `scprism_embedding_omega` | Optional absolute tumor-program fractions |
 | `.obsm` | `scprism_embedding_omega_cv` | Optional tumor-program posterior CVs |
 | `.uns` | `scprism_embedding_eta` | Optional program-by-gene profiles |
+| `.uns` | `scprism_embedding_eta_prior` | Optional prior program-by-gene profiles |
+| `.uns` | `scprism_embedding_program_names` | Optional tumor program names |
+| `.uns` | `scprism_embedding_gene_names` | Optional gene names for embedding profiles |
+| `.uns` | `scprism_embedding_env_cell_names` | Optional non-malignant cell-type names |
+| `.uns` | `scprism_embedding_elbo` | Optional recorded ELBO trace |
 
 All scprism-owned metadata uses the `scprism_` prefix.
 

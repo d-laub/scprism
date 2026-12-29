@@ -4,8 +4,69 @@ import benchmarks.benchmark_backends as benchmark_backends
 import numpy as np
 from benchmarks.backend_runtime import BackendSpec
 
+from scprism.progress import iter_progress
 from scprism.sampler.numpy_backend import NumpyGibbsBackend
 from scprism.types import Prism, RefPhi
+
+
+def test_iter_progress_disabled_yields_unchanged(monkeypatch):
+    def fail_tqdm(*args, **kwargs):
+        raise AssertionError("tqdm must not be constructed when disabled")
+
+    monkeypatch.setattr("tqdm.auto.tqdm", fail_tqdm)
+    assert list(iter_progress([1, 2, 3], enabled=False, total=3, desc="step")) == [1, 2, 3]
+
+
+def test_iter_progress_enabled_wraps_and_closes_on_completion(monkeypatch):
+    events: list[object] = []
+
+    class FakeTqdm:
+        def __init__(self, iterable, *, total=None, desc=None):
+            events.append(("init", total, desc))
+            self._iterable = iterable
+
+        def __enter__(self):
+            events.append("enter")
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            events.append("exit")
+            return False
+
+        def __iter__(self):
+            return iter(self._iterable)
+
+    monkeypatch.setattr("tqdm.auto.tqdm", FakeTqdm)
+
+    result = list(iter_progress([10, 20], enabled=True, total=2, desc="work"))
+    assert result == [10, 20]
+    assert events == [("init", 2, "work"), "enter", "exit"]
+
+
+def test_iter_progress_closes_tqdm_on_early_close(monkeypatch):
+    closed: list[bool] = []
+
+    class FakeTqdm:
+        def __init__(self, iterable, *, total=None, desc=None):
+            self._iterable = iterable
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            closed.append(True)
+            return False
+
+        def __iter__(self):
+            return iter(self._iterable)
+
+    monkeypatch.setattr("tqdm.auto.tqdm", FakeTqdm)
+
+    gen = iter_progress([1, 2, 3, 4], enabled=True, total=4, desc="early")
+    assert next(gen) == 1
+    assert closed == []
+    gen.close()
+    assert closed == [True]
 
 
 def test_numpy_backend_progress_is_disabled_by_default(monkeypatch):

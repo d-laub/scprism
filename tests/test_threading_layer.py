@@ -106,8 +106,9 @@ def test_numpy_backend_survives_threads_alongside_torch(torch_first):
         f"returncode={done.returncode} (139 = SIGSEGV)\n{done.stdout}\n{done.stderr[-2000:]}"
     )
     layer = done.stdout.strip().splitlines()[-1].split()[-1]
-    # Torch already loaded leaves no safe OpenMP option; otherwise omp is kept,
-    # since it is ~16% faster and a later torch import can no longer break it.
+    # Torch is installed in this test environment, so pin_threading_layer selects
+    # workqueue proactively regardless of import order (a later torch import
+    # cannot be made safe after omp is frozen).
     assert layer == "workqueue" if torch_first else layer in {"omp", "workqueue", "tbb"}
 
 
@@ -161,12 +162,16 @@ def test_set_numba_threads_clamps_to_the_process_ceiling():
     from scprism._threading import set_numba_threads
 
     ceiling = int(numba.config.NUMBA_NUM_THREADS)
-    assert set_numba_threads(ceiling * 4) == ceiling
-    assert numba.get_num_threads() == ceiling
-    assert set_numba_threads(1) == 1
-    # Zero and negatives would also raise; they floor to one thread.
-    assert set_numba_threads(0) == 1
-    assert set_numba_threads(-3) == 1
+    prev = numba.get_num_threads()
+    try:
+        assert set_numba_threads(ceiling * 4) == ceiling
+        assert numba.get_num_threads() == ceiling
+        assert set_numba_threads(1) == 1
+        # Zero and negatives would also raise; they floor to one thread.
+        assert set_numba_threads(0) == 1
+        assert set_numba_threads(-3) == 1
+    finally:
+        numba.set_num_threads(prev)
 
 
 def test_batch_kernels_accept_more_jobs_than_threads_exist():

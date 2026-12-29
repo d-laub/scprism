@@ -64,16 +64,16 @@ export TRITON_CACHE_DIR=/tmp/triton_cache
 
 ### GPU vendor coverage
 
-- **CUDA (NVIDIA)**: primary tested GPU path, exercised by `cuda_only` and
-  `triton_cuda_only` tests in `tests/test_torch_backend.py` and
-  `tests/test_triton_gibbs.py`.
+- **CUDA (NVIDIA)**: primary tested GPU path, exercised by tests guarded by
+  `cuda_only` and `triton_cuda_only` `skipif` decorators in
+  `tests/test_torch_backend.py` and `tests/test_triton_gibbs.py`.
 - **ROCm (AMD)**: expected to work via PyTorch's `torch.cuda` namespace
   (untested on ROCm hardware in this project).
 - **MPS (Apple GPUs)**: supported for `TorchInstaPrismBackend` (`device="mps"`
-  or auto-detected), gated in tests behind `mps_only`. `TorchGibbsBackend`
-  raises `ValueError` on `device="mps"` since its Gibbs chain depends on
-  `torch.poisson`/`torch.binomial`/`torch._standard_gamma`, which lack MPS
-  kernels in current PyTorch releases.
+  or auto-detected), guarded in tests by the `mps_only` `skipif` decorator.
+  `TorchGibbsBackend` raises `ValueError` on `device="mps"` since its Gibbs
+  chain depends on `torch.poisson`/`torch.binomial`/`torch._standard_gamma`,
+  which lack MPS kernels in current PyTorch releases.
 
 Long-running workflows and benchmark scripts are quiet by default. Pass
 `progress=True` in Python APIs such as `prism.run()` / `res.learn_embedding()`, or
@@ -89,7 +89,12 @@ uv run pytest
 ```
 
 The default marker expression is configured in `pyproject.toml` as
-`not slow and not fullequiv`.
+`not slow and not fullequiv`. Registered pytest markers are:
+
+- `slow`: nightly CI equivalence tests (subsampled GBM data, ~5 min)
+- `fullequiv`: full 169-sample equivalence tests — manual run only (~15–30 min)
+- `torch`: tests requiring the optional `torch` extra
+- `embedding`: tumor embedding tests
 
 ### Before pushing
 
