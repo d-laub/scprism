@@ -419,6 +419,79 @@ class TestUpdateTheta:
         assert bp2.control_param["backend_used"] == "NumpyGibbsBackend"
         assert bp2.control_param["backend_fallback"] is False
 
+    def test_update_theta_preserves_keep_cell_type_z_false(self):
+        rng = np.random.default_rng(25)
+        prism, _ = _make_prism(rng, K_state=4, K_type=2, G=30, N=3, depth=1500)
+        ctrl_g = dict(chain_length=40, burn_in=10, thinning=1, seed=25)
+        bp = run_prism(prism, inference_options=ctrl_g, keep_cell_type_z=False)
+        assert bp.control_param["keep_cell_type_z"] is False
+        assert bp.posterior_initial_cell_type.Z is None
+
+        bp2 = update_theta(bp, inference_options=ctrl_g)
+        assert bp2.control_param["keep_cell_type_z"] is False
+        assert bp2.posterior_initial_cell_type.Z is None
+
+    def test_update_theta_floors_alpha_when_pseudo_min_zero(self):
+        rng = np.random.default_rng(26)
+        prism, _ = _make_prism(rng, K_state=4, K_type=2, G=30, N=3, depth=1500)
+        prism_zero = Prism(
+            phi_cell_state=RefPhi(
+                phi=prism.phi_cell_state.phi,
+                cell_names=prism.phi_cell_state.cell_names,
+                gene_names=prism.phi_cell_state.gene_names,
+                pseudo_min=0.0,
+            ),
+            phi_cell_type=RefPhi(
+                phi=prism.phi_cell_type.phi,
+                cell_names=prism.phi_cell_type.cell_names,
+                gene_names=prism.phi_cell_type.gene_names,
+                pseudo_min=0.0,
+            ),
+            map=prism.map,
+            key=None,
+            mixture=prism.mixture,
+            sample_names=prism.sample_names,
+        )
+        ctrl_g = dict(chain_length=40, burn_in=10, thinning=1, alpha=1e-8, seed=26)
+        bp = run_prism(prism_zero, inference_options=ctrl_g)
+        assert bp.control_param["inference_options"]["alpha"] == 1.0
+        bp2 = update_theta(bp, inference_options=ctrl_g)
+        assert bp2.control_param["inference_options"]["alpha"] == 1.0
+
+    def test_rebuild_cell_type_z_empty_cell_names(self):
+        from scprism.run_prism import rebuild_cell_type_z
+
+        rng = np.random.default_rng(27)
+        prism, _ = _make_prism(rng, K_state=4, K_type=2, G=20, N=3, depth=1000)
+        bp = run_prism(prism, method="instaprism", update_gibbs=False)
+        rebuilt = rebuild_cell_type_z(bp, cell_names=[])
+        assert rebuilt.shape == (3, 20, 0)
+        assert rebuilt.dtype == np.float64
+
+    def test_run_final_inference_tumor_fallback_handles_sparse_mixture(self):
+        from scprism.run_prism import _run_final_inference
+        from scprism.types import RefTumor
+
+        rng = np.random.default_rng(28)
+        N, G = 3, 20
+        psi_mal = np.vstack([rng.dirichlet(np.ones(G)) for _ in range(N)])
+        psi_env = rng.dirichlet(np.ones(G))[np.newaxis, :]
+        ref = RefTumor(
+            psi_mal=psi_mal,
+            psi_env=psi_env,
+            key="T1",
+            sample_names=("s0", "s1", "s2"),
+            cell_names=("T2",),
+            gene_names=tuple(f"G{i}" for i in range(G)),
+            pseudo_min=1e-8,
+        )
+        mix_sparse = scipy.sparse.csr_matrix(rng.poisson(10, size=(N, G)).astype(np.float64))
+        be = NumpyGibbsBackend()
+        opts = be.normalize_options({"chain_length": 20, "burn_in": 5, "thinning": 1, "seed": 28})
+        post = _run_final_inference(ref, mix_sparse, ("s0", "s1", "s2"), opts, be, n_jobs=1)
+        assert post.theta.shape == (N, 2)
+        np.testing.assert_allclose(post.theta.sum(axis=1), np.ones(N), atol=1e-10)
+
 
 class TestSparseIngestionPeak:
     """Ingestion never densifies a sparse *mixture* at all.

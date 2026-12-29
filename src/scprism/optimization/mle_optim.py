@@ -194,6 +194,8 @@ def _rcgminu_mle_nb(
 ) -> tuple[np.ndarray, float, int, int, int]:
     """Numba-jitted Dai-Yuan CG core specialized to the shared-gamma MLE objective."""
     T, n = phi.shape
+    if n == 0:
+        return np.zeros(0), 0.0, 0, 0, 0
     maxfeval = round(math.sqrt(n + 1) * maxit)
     tol = n * (n * eps) if tol_ctrl == 0.0 else tol_ctrl
     cyclimit = min(2.5 * n, 10.0 + math.sqrt(n))
@@ -262,7 +264,7 @@ def _rcgminu_mle_nb(
                 return par_saved, fmin, ifn, ig, convergence
 
             g1, g2, gradsqr = _mle_grad_and_dots_nb(
-                phi, par_saved, Z_g_sum, Z_t, exp_cur, s_cur, t_dir, c, g, w_t
+                phi, par_saved, Z_g_sum, Z_t_clean, exp_cur, s_cur, t_dir, c, g, w_t
             )
 
             g3 = 1.0
@@ -413,7 +415,8 @@ def optimize_psi_one_gamma(
             )
     else:
         phi_T = phi.T  # (G, T)
-        phi_log_T = np.log(phi).T  # (G, T)
+        with np.errstate(divide="ignore"):
+            phi_log_T = np.log(phi).T  # (G, T)
         opt_res = rcgminu(
             par=np.zeros(_G),
             fn=log_mle_gamma,

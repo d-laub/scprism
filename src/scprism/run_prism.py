@@ -20,6 +20,7 @@ from .sampler.protocol import (
     NormalizedInferenceOptions,
     SamplerBackend,
     SamplerResult,
+    dense_rows,
 )
 from .types import JointPost, Prism, RefPhi, RefTumor, SCPrism, ThetaPost
 from .update_reference import update_reference
@@ -209,6 +210,8 @@ def rebuild_cell_type_z(
     prism = scp_result.prism
     state_order, type_start, cell_types = merge_plan(prism.phi_cell_state.cell_names, prism.map)
     if cell_names is not None:
+        if len(cell_names) == 0:
+            return np.empty((prism.mixture.shape[0], prism.mixture.shape[1], 0), dtype=np.float64)
         unknown = [c for c in cell_names if c not in cell_types]
         if unknown:
             raise KeyError(
@@ -257,28 +260,6 @@ def _control_param(
     if backend_resolution.method_used == "instaprism":
         control["instaprism_scaler_available"] = False
     return control
-
-
-def _joint_post_from_results(
-    results: list[SamplerResult],
-    sample_names: tuple[str, ...],
-    gene_names: tuple[str, ...],
-    cell_names: tuple[str, ...],
-) -> JointPost:
-    G, K = results[0].Z.shape
-    Z_NGK = np.stack([r.Z for r in results])  # (N, G, K)
-    theta_NK = np.stack([r.theta for r in results])  # (N, K)
-    theta_cv_NK = np.stack([r.theta_cv for r in results])
-    elbo = float(sum(r.elbo_constant for r in results))
-    return JointPost(
-        Z=Z_NGK,
-        theta=theta_NK,
-        theta_cv=theta_cv_NK,
-        constant=elbo,
-        sample_names=sample_names,
-        gene_names=gene_names,
-        cell_names=cell_names,
-    )
 
 
 def _normalize_backend_options(
@@ -400,16 +381,15 @@ def _run_final_inference(
             def _run_one(n: int) -> SamplerResult:
                 phi_n = np.vstack([reference.psi_mal[n], reference.psi_env])
                 nonzero = phi_n.max(axis=0) > 0
+                mix_n = dense_rows(mixture, n, n + 1)[0][nonzero]
                 if pass_init and theta_init is not None:
                     return backend.sample_theta_only(
-                        mixture[n][nonzero],
+                        mix_n,
                         phi_n[:, nonzero],
                         inference_options,
                         theta_init=theta_init[n],
                     )
-                return backend.sample_theta_only(
-                    mixture[n][nonzero], phi_n[:, nonzero], inference_options
-                )
+                return backend.sample_theta_only(mix_n, phi_n[:, nonzero], inference_options)
 
             results: list[SamplerResult] = Parallel(n_jobs=n_jobs, backend="loky")(
                 delayed(_run_one)(n)
@@ -1072,6 +1052,9 @@ def update_theta(
             scp_result.prism.phi_cell_state.phi.shape[0],
         )
     normalized_inference = _normalize_backend_options(backend_obj, selected_inference)
+    if scp_result.prism.phi_cell_state.pseudo_min == 0.0:
+        normalized_inference = dict(normalized_inference)
+        normalized_inference["alpha"] = max(1.0, float(normalized_inference["alpha"]))
     selected_optimization = (
         optimization_options
         if optimization_options is not None
@@ -1113,5 +1096,6 @@ def update_theta(
             normalized_optimization,
             True,
             backend_resolution,
+            keep_cell_type_z=bool(scp_result.control_param.get("keep_cell_type_z", True)),
         ),
     )

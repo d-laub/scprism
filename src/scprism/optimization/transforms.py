@@ -28,7 +28,7 @@ def transform_phi_t(phi_t: np.ndarray, gamma_t: np.ndarray) -> np.ndarray:
 def transform_phi(phi: np.ndarray, gamma: np.ndarray) -> np.ndarray:
     """Apply transform_phi_t row-wise to (T, G) phi and gamma matrices."""
     T = phi.shape[0]
-    psi = np.empty_like(phi)
+    psi = np.empty_like(phi, dtype=np.float64)
     for t in range(T):
         psi[t] = transform_phi_t(phi[t], gamma[t])
     return psi

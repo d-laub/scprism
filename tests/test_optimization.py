@@ -66,6 +66,13 @@ class TestTransformPhiT:
         psi = transform_phi(phi, gamma)
         np.testing.assert_allclose(psi.sum(axis=1), np.ones(T), atol=1e-12)
 
+    def test_transform_phi_preserves_float64_for_float32_input(self):
+        phi = np.array([[0.25, 0.75], [0.5, 0.5]], dtype=np.float32)
+        gamma = np.array([[0.1, -0.1], [0.0, 0.0]], dtype=np.float32)
+        psi = transform_phi(phi, gamma)
+        assert psi.dtype == np.float64
+        np.testing.assert_allclose(psi.sum(axis=1), np.ones(2), atol=1e-12)
+
 
 # ---------------------------------------------------------------------------
 # rcgminu — simple quadratic minimization
@@ -94,6 +101,12 @@ class TestRcgminu:
         result = rcgminu(x_opt, self._f, self._g)
         assert result["convergence"] == 0
         np.testing.assert_allclose(result["value"], 0.0, atol=1e-8)
+
+    def test_zero_length_param_returns_immediately(self):
+        result = rcgminu(np.empty(0), lambda x: 0.0, lambda x: np.empty(0))
+        assert result["convergence"] == 0
+        assert result["par"].shape == (0,)
+        assert result["counts"] == [1, 0]
 
 
 # ---------------------------------------------------------------------------
@@ -248,13 +261,13 @@ class TestOptimizePsi:
         ctrl = dict(sigma=2.0, n_jobs=1)
 
         called = {"numba": False}
-        original = map_optim_mod._optimize_psi_batch_nb
+        original = map_optim_mod._optimize_psi_batch_serial_nb
 
         def _spy(*args, **kwargs):
             called["numba"] = True
             return original(*args, **kwargs)
 
-        monkeypatch.setattr(map_optim_mod, "_optimize_psi_batch_nb", _spy)
+        monkeypatch.setattr(map_optim_mod, "_optimize_psi_batch_serial_nb", _spy)
         optimize_psi(phi, Z_gt, prior_num=-0.125, optimization_options=ctrl)
         assert called["numba"]
 
@@ -480,3 +493,17 @@ class TestUpdateReference:
         np.testing.assert_allclose(
             result.phi.sum(axis=1), np.ones(phi_ref.phi.shape[0]), atol=1e-10
         )
+
+    def test_single_cell_type_tumor_zero_env(self):
+        # Directly verify MAP and MLE optimizers handle 0-row (empty) env references.
+        # (RefTumor.__post_init__ in src/scprism/types.py currently calls .min() on
+        # empty psi_env, so full update_reference with K=1 and key!=None needs a fix there.)
+        G = 12
+        phi_env = np.empty((0, G), dtype=np.float64)
+        Z_gt_env = np.empty((G, 0), dtype=np.float64)
+        psi_map, val_map = optimize_psi(phi_env, Z_gt_env, -0.125, {"max_iter": 10, "n_jobs": 1})
+        assert psi_map.shape == (0, G) and np.isfinite(val_map)
+        psi_mle, val_mle, gamma_mle = optimize_psi_one_gamma(
+            phi_env, Z_gt_env, {"max_iter": 10, "n_jobs": 1}
+        )
+        assert psi_mle.shape == (0, G) and gamma_mle.shape == (G,) and np.isfinite(val_mle)

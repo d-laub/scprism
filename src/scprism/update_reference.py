@@ -90,13 +90,13 @@ def update_reference(
     if Z_ng_mal.ndim == 1:
         Z_ng_mal = Z_ng_mal[np.newaxis, :]
     psi_mal = get_mle_psi_mal(Z_ng_mal, phi_prime.pseudo_min)
-    zero_mal = Z_ng_mal.sum(axis=1) <= 0.0
+    zero_mal = ~(Z_ng_mal.sum(axis=1) > 0.0)
     if zero_mal.any():
-        # Retain prior malignant profile when a sample has zero allocated tumor reads
+        # Retain prior malignant profile when a sample has zero (or NaN) allocated tumor reads
         psi_mal[zero_mal] = phi[mal_idx]
 
     env_types = [ct for ct in cell_type_list if ct != key]
-    env_idxs = [cell_type_list.index(ct) for ct in env_types]
+    env_idxs = [i for i, ct in enumerate(cell_type_list) if ct != key]
     Z_gt_env = Z_gt[:, env_idxs]  # (G, len(env_types))
     phi_env = phi[env_idxs]
 
