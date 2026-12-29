@@ -6,8 +6,16 @@ import warnings
 
 import numpy as np
 import pytest
+import scipy.sparse
 
-from scprism.preprocessing import collapse, filter_bulk_outlier, norm_to_one, validate_input
+from scprism.preprocessing import (
+    collapse,
+    collapse_backed_with_stats,
+    filter_bulk_outlier,
+    has_fractional_values,
+    norm_to_one,
+    validate_input,
+)
 
 # ---------------------------------------------------------------------------
 # norm_to_one
@@ -104,6 +112,119 @@ class TestCollapse:
         assert names == ("A",)
         np.testing.assert_allclose(result[0], [4.0, 6.0], rtol=1e-12)
 
+    def test_csr_array_matches_dense(self):
+        ref = np.array(
+            [[1.0, 0.0, 2.0], [0.0, 3.0, 4.0], [5.0, 6.0, 0.0]],
+            dtype=np.float32,
+        )
+        labels = ["B", "A", "B"]
+        dense_out, dense_names = collapse(ref, labels)
+        sparse_out, sparse_names = collapse(scipy.sparse.csr_array(ref), labels)
+        assert sparse_names == dense_names
+        np.testing.assert_array_equal(sparse_out, dense_out)
+
+    def test_labels_length_mismatch_raises(self):
+        ref = np.ones((3, 2), dtype=np.float64)
+        with pytest.raises(ValueError, match="labels length"):
+            collapse(ref, ["A", "B"])
+
+
+# ---------------------------------------------------------------------------
+# has_fractional_values
+# ---------------------------------------------------------------------------
+
+
+class TestHasFractionalValues:
+    def test_integer_array_is_false(self):
+        arr = np.array([[0, 1, 20], [5, 0, 100]], dtype=np.int32)
+        assert has_fractional_values(arr) is False
+
+    def test_float_stored_integers_is_false(self):
+        arr = np.array([[0.0, 1.0, 20.0], [5.0, np.nan, np.inf]], dtype=np.float32)
+        assert has_fractional_values(arr) is False
+
+    def test_fractional_floats_is_true(self):
+        arr = np.array([[0.0, 1.5, 20.0]], dtype=np.float64)
+        assert has_fractional_values(arr) is True
+
+    def test_sparse_csr(self):
+        int_csr = scipy.sparse.csr_array(np.array([[0.0, 2.0], [3.0, 0.0]], dtype=np.float64))
+        frac_csr = scipy.sparse.csr_array(np.array([[0.0, 2.25], [3.0, 0.0]], dtype=np.float64))
+        assert has_fractional_values(int_csr) is False
+        assert has_fractional_values(frac_csr) is True
+
+
+# ---------------------------------------------------------------------------
+# collapse_backed_with_stats
+# ---------------------------------------------------------------------------
+
+
+class _DuckBackedMatrix:
+    def __init__(self, mat):
+        self._mat = mat
+        self.shape = mat.shape
+
+    def __getitem__(self, slc):
+        return self._mat[slc]
+
+
+class TestCollapseBackedWithStats:
+    @pytest.mark.parametrize("as_sparse", [False, True])
+    def test_matches_collapse_and_reports_stats(self, as_sparse: bool):
+        dense = np.array(
+            [
+                [1.0, 0.0, 2.0],
+                [0.0, 5.0, 0.0],
+                [3.0, 0.0, 4.0],
+                [10.0, 1.5, 0.0],
+                [0.0, 0.0, 20.0],
+            ],
+            dtype=np.float64,
+        )
+        labels: list[str | None] = ["B", None, "A", "B", "A"]
+        backed = _DuckBackedMatrix(scipy.sparse.csr_array(dense) if as_sparse else dense)
+
+        with warnings.catch_warnings(record=True) as w_ref:
+            warnings.simplefilter("always")
+            expected, expected_names = collapse(dense, labels)
+        with warnings.catch_warnings(record=True) as w_backed:
+            warnings.simplefilter("always")
+            actual, actual_names, vmin, vmax, has_frac = collapse_backed_with_stats(
+                backed, labels, chunk_size=2
+            )
+
+        assert any("NA found" in str(item.message) for item in w_ref)
+        assert any("NA found" in str(item.message) for item in w_backed)
+        assert actual_names == expected_names
+        np.testing.assert_array_equal(actual, expected)
+        assert vmin == (1.0 if as_sparse else 0.0)
+        assert vmax == 20.0
+        assert has_frac is True
+
+    @pytest.mark.parametrize("as_sparse", [False, True])
+    def test_raises_on_nan(self, as_sparse: bool):
+        dense = np.array([[1.0, np.nan], [2.0, 3.0]], dtype=np.float64)
+        backed = _DuckBackedMatrix(scipy.sparse.csr_array(dense) if as_sparse else dense)
+        with pytest.raises(ValueError, match="NaN"):
+            collapse_backed_with_stats(backed, ["A", "B"], chunk_size=1)
+
+    @pytest.mark.parametrize("as_sparse", [False, True])
+    def test_raises_on_negative(self, as_sparse: bool):
+        dense = np.array([[1.0, 2.0], [-1.0, 3.0]], dtype=np.float64)
+        backed = _DuckBackedMatrix(scipy.sparse.csr_array(dense) if as_sparse else dense)
+        with pytest.raises(ValueError, match="negative"):
+            collapse_backed_with_stats(backed, ["A", "B"], chunk_size=1)
+
+    def test_invalid_chunk_size_raises(self):
+        backed = _DuckBackedMatrix(np.ones((2, 2)))
+        with pytest.raises(ValueError, match="chunk_size"):
+            collapse_backed_with_stats(backed, ["A", "B"], chunk_size=0)
+
+    def test_labels_length_mismatch_raises(self):
+        backed = _DuckBackedMatrix(np.ones((3, 2)))
+        with pytest.raises(ValueError, match="labels length"):
+            collapse_backed_with_stats(backed, ["A", "B"])
+
 
 # ---------------------------------------------------------------------------
 # filter_bulk_outlier
@@ -185,3 +306,11 @@ class TestValidateInput:
             warnings.simplefilter("always")
             validate_input(arr)
         assert len(w) == 0
+
+    def test_accepts_sparse_arrays(self):
+        arr = np.array([[100.0, 0.0, 50.0], [0.0, 200.0, 0.0]])
+        for mat in (scipy.sparse.csr_array(arr), scipy.sparse.csc_array(arr)):
+            with warnings.catch_warnings(record=True) as w:
+                warnings.simplefilter("always")
+                validate_input(mat)
+            assert len(w) == 0

@@ -204,11 +204,11 @@ def _state_log_stats_csr_nb(
 
 
 def _validate_count_matrix(
-    sc_dat: np.ndarray | scipy.sparse.spmatrix,
-) -> tuple[np.ndarray | scipy.sparse.csr_matrix, bool]:
+    sc_dat: np.ndarray | scipy.sparse.spmatrix | scipy.sparse.sparray,
+) -> tuple[np.ndarray | scipy.sparse.csr_matrix | scipy.sparse.csr_array, bool]:
     """Validate sc_dat without densifying sparse inputs."""
     if scipy.sparse.issparse(sc_dat):
-        csr = sc_dat if scipy.sparse.isspmatrix_csr(sc_dat) else sc_dat.tocsr()
+        csr = sc_dat if sc_dat.format == "csr" else sc_dat.tocsr()
         if csr.ndim != 2:
             raise ValueError("sc_dat must be a 2-D cell-by-gene matrix")
         vals = np.asarray(csr.data).ravel()
@@ -280,7 +280,7 @@ def _one_sided_welch_from_stats(
 
 
 def get_exp_stat(
-    sc_dat: np.ndarray | scipy.sparse.spmatrix,
+    sc_dat: np.ndarray | scipy.sparse.spmatrix | scipy.sparse.sparray,
     cell_type_labels: Sequence[str],
     cell_state_labels: Sequence[str] | None = None,
     gene_names: Sequence[str] | None = None,
@@ -320,7 +320,9 @@ def get_exp_stat(
     for ct, state in zip(cell_types, cell_states):
         prior = state_to_type.setdefault(state, ct)
         if prior != ct:
-            raise ValueError(f"cell state {state!r} maps to multiple cell types")
+            raise ValueError(
+                f"cell state {state!r} maps to multiple cell types ({prior!r} and {ct!r})"
+            )
 
     states_by_type: dict[str, list[str]] = {ct: [] for ct in _ordered_unique(cell_types)}
     for state, ct in state_to_type.items():
@@ -332,7 +334,7 @@ def get_exp_stat(
     state_to_idx = {state: idx for idx, state in enumerate(state_list)}
     state_stats: dict[str, tuple[np.ndarray, np.ndarray, int]] = {}
     if is_sparse:
-        assert scipy.sparse.isspmatrix_csr(counts)
+        assert scipy.sparse.issparse(counts) and counts.format == "csr"
         row_state = np.array([state_to_idx[s] for s in cell_states], dtype=np.int64)
         state_counts = np.bincount(row_state, minlength=len(state_list)).astype(np.int64)
         inv_scale = np.ascontiguousarray(median_lib_size / lib_size, dtype=np.float64)

@@ -2,10 +2,31 @@ from __future__ import annotations
 
 import warnings
 from collections.abc import Sequence
+from typing import Any
 
 import numba
 import numpy as np
 import scipy.sparse
+
+
+@numba.njit(cache=True)
+def _collapse_csr_into_nb(
+    out: np.ndarray,
+    indptr: np.ndarray,
+    indices: np.ndarray,
+    data: np.ndarray,
+    row_group: np.ndarray,
+) -> None:
+    """Accumulate CSR rows by group in-place into float64 ``out`` ``(n_groups, n_cols)``."""
+    n_rows = row_group.shape[0]
+    for i in range(n_rows):
+        grp = row_group[i]
+        if grp < 0:
+            continue
+        start = indptr[i]
+        end = indptr[i + 1]
+        for p in range(start, end):
+            out[grp, indices[p]] += float(data[p])
 
 
 @numba.njit(cache=True)
@@ -23,15 +44,7 @@ def _collapse_csr_nb(
     avoids allocating a sparse indicator matrix.
     """
     out = np.zeros((n_groups, n_cols), dtype=np.float64)
-    n_rows = row_group.shape[0]
-    for i in range(n_rows):
-        grp = row_group[i]
-        if grp < 0:
-            continue
-        start = indptr[i]
-        end = indptr[i + 1]
-        for p in range(start, end):
-            out[grp, indices[p]] += float(data[p])
+    _collapse_csr_into_nb(out, indptr, indices, data, row_group)
     return out
 
 
@@ -61,20 +74,19 @@ def norm_to_one(ref: np.ndarray, pseudo_min: float) -> np.ndarray:
     return phi
 
 
-def collapse(
-    ref: np.ndarray | scipy.sparse.spmatrix,
+def _build_label_groups(
     labels: Sequence[str | None],
-) -> tuple[np.ndarray, tuple[str, ...]]:
-    """Sum rows of ref (M, G) within each label group, returning (K, G) and label order.
+    n_rows: int,
+) -> tuple[np.ndarray, list[str], list[int], list[int]]:
+    """Map labels to first-occurrence group IDs, excluding None with a warning."""
+    if len(labels) != n_rows:
+        raise ValueError("labels length does not match ref rows")
 
-    None entries in labels are excluded with a warning. Label order in the output
-    follows first-occurrence order of the input, matching R's unique() behaviour.
-    Accepts dense arrays or scipy sparse matrices without densifying ``(M, G)``.
-    """
     valid_indices: list[int] = []
     valid_labels: list[str] = []
     label_to_group: dict[str, int] = {}
     group_indices: list[int] = []
+    row_group = np.full(n_rows, -1, dtype=np.int64)
     for idx, lbl in enumerate(labels):
         if lbl is None:
             continue
@@ -86,20 +98,33 @@ def collapse(
             valid_labels.append(lbl_str)
         valid_indices.append(idx)
         group_indices.append(grp)
+        row_group[idx] = grp
 
     n_dropped = len(labels) - len(valid_indices)
     if n_dropped > 0:
         warnings.warn(
             f"NA found in cell type/state labels. {n_dropped} cells excluded.",
-            stacklevel=2,
+            stacklevel=3,
         )
 
-    n_groups = len(valid_labels)
+    return row_group, valid_labels, valid_indices, group_indices
+
+
+def collapse(
+    ref: np.ndarray | scipy.sparse.spmatrix | scipy.sparse.sparray,
+    labels: Sequence[str | None],
+) -> tuple[np.ndarray, tuple[str, ...]]:
+    """Sum rows of ref (M, G) within each label group, returning (K, G) and label order.
+
+    None entries in labels are excluded with a warning. Label order in the output
+    follows first-occurrence order of the input, matching R's unique() behaviour.
+    Accepts dense arrays or scipy sparse matrices/arrays without densifying ``(M, G)``.
+    """
     n_rows = ref.shape[0]
-    if scipy.sparse.isspmatrix_csr(ref):
-        row_group = np.full(n_rows, -1, dtype=np.int64)
-        for row_i, grp_i in zip(valid_indices, group_indices):
-            row_group[row_i] = grp_i
+    row_group, valid_labels, valid_indices, group_indices = _build_label_groups(labels, n_rows)
+
+    n_groups = len(valid_labels)
+    if scipy.sparse.issparse(ref) and ref.format == "csr":
         collapsed = _collapse_csr_nb(
             ref.indptr, ref.indices, ref.data, row_group, n_groups, ref.shape[1]
         )
@@ -121,12 +146,106 @@ def collapse(
     return collapsed, tuple(valid_labels)
 
 
+def has_fractional_values(mat: Any, max_sample: int = 100_000) -> bool:
+    """Return True if a sample of finite entries in ``mat`` contains fractional values."""
+    if scipy.sparse.issparse(mat):
+        vals = np.asarray(mat.data).ravel()
+    else:
+        vals = np.asarray(mat).ravel()
+    if vals.size == 0 or not np.issubdtype(vals.dtype, np.floating):
+        return False
+    sample = vals[:max_sample]
+    finite = sample[np.isfinite(sample)]
+    if finite.size == 0:
+        return False
+    return bool(np.any(np.abs(finite - np.rint(finite)) > 1e-4))
+
+
+def collapse_backed_with_stats(
+    ref: Any,
+    labels: Sequence[str | None],
+    *,
+    chunk_size: int = 8192,
+    name: str = "reference",
+) -> tuple[np.ndarray, tuple[str, ...], float, float, bool]:
+    """Stream-collapse a backed/chunkable matrix while validating counts and gathering stats.
+
+    Returns ``(collapsed, label_order, vmin, vmax, has_fractional)``.
+    """
+    if chunk_size < 1:
+        raise ValueError("chunk_size must be at least 1")
+
+    n_rows, n_cols = ref.shape
+    row_group, valid_labels, _, _ = _build_label_groups(labels, n_rows)
+    n_groups = len(valid_labels)
+    out = np.zeros((n_groups, n_cols), dtype=np.float64)
+
+    vmin = np.inf
+    vmax = -np.inf
+    seen_any = False
+    has_frac = False
+
+    for start in range(0, n_rows, chunk_size):
+        end = min(start + chunk_size, n_rows)
+        chunk = ref[start:end]
+        grp_chunk = row_group[start:end]
+
+        if scipy.sparse.issparse(chunk):
+            if chunk.format != "csr":
+                chunk = chunk.tocsr()
+            vals = np.asarray(chunk.data).ravel()
+            if vals.size:
+                cmin = float(vals.min())
+                cmax = float(vals.max())
+                if not (np.isfinite(cmin) and np.isfinite(cmax)):
+                    raise ValueError(f"{name} contains NaN or infinite values.")
+                if cmin < 0:
+                    raise ValueError(f"{name} contains negative values; expected raw counts.")
+                vmin = min(vmin, cmin)
+                vmax = max(vmax, cmax)
+                seen_any = True
+                if not has_frac and np.issubdtype(vals.dtype, np.floating):
+                    has_frac = bool(np.any(np.abs(vals - np.rint(vals)) > 1e-4))
+            _collapse_csr_into_nb(out, chunk.indptr, chunk.indices, chunk.data, grp_chunk)
+        else:
+            arr = np.asarray(chunk)
+            if arr.size:
+                cmin = float(arr.min())
+                cmax = float(arr.max())
+                if not (np.isfinite(cmin) and np.isfinite(cmax)):
+                    raise ValueError(f"{name} contains NaN or infinite values.")
+                if cmin < 0:
+                    raise ValueError(f"{name} contains negative values; expected raw counts.")
+                vmin = min(vmin, cmin)
+                vmax = max(vmax, cmax)
+                seen_any = True
+                if not has_frac and np.issubdtype(arr.dtype, np.floating):
+                    has_frac = bool(np.any(np.abs(arr - np.rint(arr)) > 1e-4))
+            mask = grp_chunk >= 0
+            if mask.any() and n_groups > 0:
+                valid_pos = np.flatnonzero(mask)
+                indicator = scipy.sparse.csr_matrix(
+                    (
+                        np.ones(valid_pos.size, dtype=np.float64),
+                        (grp_chunk[valid_pos], valid_pos),
+                    ),
+                    shape=(n_groups, arr.shape[0]),
+                )
+                out += np.asarray(indicator @ arr, dtype=np.float64)
+
+    if not seen_any:
+        vmin = 0.0
+        vmax = 0.0
+
+    return out, tuple(valid_labels), vmin, vmax, has_frac
+
+
 def validate_input(
-    arr: np.ndarray | scipy.sparse.spmatrix,
+    arr: np.ndarray | scipy.sparse.spmatrix | scipy.sparse.sparray,
     name: str = "input",
 ) -> None:
     """Warn on likely-normalized or log-transformed input; raise on invalid values."""
-    if not isinstance(arr, (np.ndarray, scipy.sparse.spmatrix)):
+    if not (isinstance(arr, np.ndarray) or scipy.sparse.issparse(arr)):
         raise TypeError(f"{name} must be a numpy array or scipy sparse matrix")
 
     # **Never densify to run three reductions.** This used to call
