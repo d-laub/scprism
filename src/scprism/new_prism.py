@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import gzip
 import importlib.resources
+import re
 import warnings
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
-from typing import Literal
+from typing import Literal, TypeVar
 
 import numpy as np
 import scipy.sparse
@@ -18,8 +19,11 @@ from .preprocessing import (
 )
 from .types import Prism, RefPhi
 
+_MatrixT = TypeVar("_MatrixT", np.ndarray, scipy.sparse.spmatrix)
+
 _GENE_GROUPS = frozenset(["other_Rb", "chrM", "chrX", "chrY", "Rb", "Mrp", "act", "hb", "MALAT1"])
 _GENE_TYPES = frozenset(["protein_coding", "pseudogene", "lincRNA"])
+_ENSEMBL_VERSION_RE = re.compile(r"\.\d+$")
 
 
 # ---------------------------------------------------------------------------
@@ -68,6 +72,95 @@ def _strip_version(ensembl_id: str) -> str:
     return ensembl_id.split(".")[0]
 
 
+def _strip_ensembl_suffix(gene: str) -> str:
+    if gene.upper().startswith("ENS"):
+        return _ENSEMBL_VERSION_RE.sub("", gene)
+    return gene
+
+
+def _validate_and_disambiguate_states(
+    cell_type_labels: Sequence[str],
+    cell_state_labels: Sequence[str] | None,
+    *,
+    disambiguate_states: bool = False,
+) -> tuple[list[str], list[str], dict[str, str]]:
+    """Validate cell-type/state labels and optionally disambiguate colliding states."""
+    ct_list = [str(ct) for ct in cell_type_labels]
+    if cell_state_labels is None:
+        cs_list = list(ct_list)
+    else:
+        cs_list = [str(cs) for cs in cell_state_labels]
+
+    if len(ct_list) != len(cs_list):
+        raise ValueError("cell_type_labels and cell_state_labels lengths do not match")
+
+    if disambiguate_states:
+        state_types: dict[str, set[str]] = {}
+        for ct, cs in zip(ct_list, cs_list):
+            state_types.setdefault(cs, set()).add(ct)
+        colliding = {cs for cs, types in state_types.items() if len(types) > 1}
+        if colliding:
+            cs_list = [f"{ct}:{cs}" if cs in colliding else cs for ct, cs in zip(ct_list, cs_list)]
+
+    state_to_type: dict[str, str] = {}
+    for ct, cs in zip(ct_list, cs_list):
+        if cs in state_to_type and state_to_type[cs] != ct:
+            raise ValueError(
+                f"Cell state '{cs}' belongs to multiple cell types "
+                f"('{state_to_type[cs]}' and '{ct}'). "
+                "Pass disambiguate_states=True to prefix colliding state names "
+                "with their cell type."
+            )
+        state_to_type[cs] = ct
+
+    if len(set(ct_list)) > len(set(cs_list)):
+        raise ValueError("More cell types than cell states")
+
+    return ct_list, cs_list, state_to_type
+
+
+def _merge_duplicate_genes(
+    matrix: np.ndarray | scipy.sparse.spmatrix,
+    gene_names: Sequence[str],
+    matrix_name: str,
+) -> tuple[np.ndarray | scipy.sparse.spmatrix, tuple[str, ...]]:
+    """Deterministically sum duplicate gene columns, preserving first-occurrence order."""
+    if len(set(gene_names)) == len(gene_names):
+        return matrix, tuple(gene_names)
+
+    unique_genes: list[str] = []
+    gene_to_out: dict[str, int] = {}
+    col_to_out = np.empty(len(gene_names), dtype=np.intp)
+    for j, g in enumerate(gene_names):
+        out_idx = gene_to_out.get(g)
+        if out_idx is None:
+            out_idx = len(unique_genes)
+            gene_to_out[g] = out_idx
+            unique_genes.append(g)
+        col_to_out[j] = out_idx
+
+    n_dups = len(gene_names) - len(unique_genes)
+    warnings.warn(
+        f"{matrix_name} has {n_dups} duplicate gene ID(s) after stripping Ensembl versions; "
+        "summing counts across duplicate columns.",
+        stacklevel=3,
+    )
+
+    g_in = len(gene_names)
+    g_out = len(unique_genes)
+    if scipy.sparse.issparse(matrix):
+        indicator = scipy.sparse.csr_matrix(
+            (np.ones(g_in, dtype=np.float64), (np.arange(g_in), col_to_out)),
+            shape=(g_in, g_out),
+        )
+        merged = (matrix @ indicator).tocsr()
+        return merged, tuple(unique_genes)
+
+    out = np.zeros((matrix.shape[0], g_out), dtype=np.float64)
+    np.add.at(out.T, col_to_out, np.asarray(matrix, dtype=np.float64).T)
+    return out, tuple(unique_genes)
+
+
 # ---------------------------------------------------------------------------
 # Public preprocessing utilities
 # ---------------------------------------------------------------------------
@@ -107,14 +200,14 @@ def _densify_float64(matrix: np.ndarray | scipy.sparse.spmatrix) -> np.ndarray:
 
 
 def cleanup_genes(
-    input: np.ndarray,
+    input: _MatrixT,
     gene_names: Sequence[str],
     input_type: Literal["count.matrix", "GEP"],
     species: Literal["hs", "mm"],
     gene_group: Sequence[str],
     exp_cells: int = 1,
     custom_genelist: Mapping[str, Sequence[str]] | None = None,
-) -> tuple[np.ndarray, tuple[str, ...]]:
+) -> tuple[_MatrixT, tuple[str, ...]]:
     """Filter genes by group (Rb, chrM, …) and optionally by minimum expression breadth.
 
     Parameters
@@ -143,6 +236,8 @@ def cleanup_genes(
     -------
     Filtered matrix and corresponding gene name tuple.
     """
+    if len(gene_names) != input.shape[1]:
+        raise ValueError("gene_names length does not match input columns")
     if input_type not in ("count.matrix", "GEP"):
         raise ValueError("input_type must be 'count.matrix' or 'GEP'")
     valid_groups = set(custom_genelist) if custom_genelist is not None else _GENE_GROUPS
@@ -196,11 +291,11 @@ def cleanup_genes(
 
 
 def select_gene_type(
-    input: np.ndarray,
+    input: _MatrixT,
     gene_names: Sequence[str],
     gene_type: Sequence[str],
     custom_gene_categories: Mapping[str, str] | None = None,
-) -> tuple[np.ndarray, tuple[str, ...]]:
+) -> tuple[_MatrixT, tuple[str, ...]]:
     """Keep only genes matching the specified broad categories from gencode v22.
 
     Parameters
@@ -222,6 +317,8 @@ def select_gene_type(
     -------
     Filtered matrix and corresponding gene name tuple.
     """
+    if len(gene_names) != input.shape[1]:
+        raise ValueError("gene_names length does not match input columns")
     if custom_gene_categories is not None:
         valid_types = set(custom_gene_categories.values())
     else:
@@ -236,6 +333,8 @@ def select_gene_type(
         np.array([_strip_version(g) for g in gene_arr], dtype=object) if is_ensembl else gene_arr
     )
 
+    if len(gene_names) != input.shape[1]:
+        raise ValueError("gene_names length does not match input columns")
     if custom_gene_categories is not None:
         gene_to_cat: dict[str, str] = {
             _strip_version(str(k)): v for k, v in custom_gene_categories.items()
@@ -310,6 +409,8 @@ def new_prism(
     outlier_cut: float = 0.01,
     outlier_fraction: float = 0.1,
     pseudo_min: float = 1e-8,
+    strip_ensembl_version: bool = False,
+    disambiguate_states: bool = False,
 ) -> Prism:
     """Construct a Prism object from scRNA-seq reference and bulk mixture.
 
@@ -336,6 +437,13 @@ def new_prism(
         Bulk outlier gene filter thresholds.
     pseudo_min:
         Minimum value after row normalisation.
+    strip_ensembl_version:
+        If True, strip trailing ``.<digits>`` version suffixes from Ensembl IDs
+        (preserving ``_PAR_Y`` suffixes and non-Ensembl symbols) and sum counts
+        across any resulting duplicate gene columns.
+    disambiguate_states:
+        If True, prefix colliding cell state labels (states shared across more
+        than one cell type) with ``f"{cell_type}:{cell_state}"``.
 
     Returns
     -------
@@ -345,63 +453,81 @@ def new_prism(
     # dtype (e.g. float32/int32) so ``collapse`` accumulates directly into
     # float64 (K, G) without duplicating a large scRNA-seq CSR data buffer.
     if scipy.sparse.issparse(reference):
-        if not scipy.sparse.isspmatrix_csr(reference):
-            reference = scipy.sparse.csr_matrix(reference)
+        if reference.format != "csr":
+            reference = reference.tocsr()
     else:
         reference = np.asarray(reference)
     mixture = _float64_keep_sparse(mixture)
 
-    # default state labels
-    cell_type_labels = [str(ct) for ct in cell_type_labels]
-    if cell_state_labels is None:
-        cell_state_labels = cell_type_labels
-    else:
-        cell_state_labels = [str(cs) for cs in cell_state_labels]
+    ct_list, cs_list, state_to_type = _validate_and_disambiguate_states(
+        cell_type_labels,
+        cell_state_labels,
+        disambiguate_states=disambiguate_states,
+    )
 
-    if len(cell_type_labels) != len(cell_state_labels):
-        raise ValueError("cell_type_labels and cell_state_labels lengths do not match")
-    if len(cell_type_labels) != reference.shape[0]:
+    if len(ct_list) != reference.shape[0]:
         raise ValueError("cell_type_labels length does not match reference rows")
+    if len(ref_gene_names) != reference.shape[1]:
+        raise ValueError("ref_gene_names length does not match reference columns")
 
     # ensure mixture is 2-D
     if mixture.ndim == 1:
         mixture = mixture[np.newaxis, :]
         mixture_gene_names = list(mixture_gene_names)
 
+    if len(mixture_gene_names) != mixture.shape[1]:
+        raise ValueError("mixture_gene_names length does not match mixture columns")
+
     # auto sample names
     if sample_names is None:
         sample_names = [f"mixture-{i + 1}" for i in range(mixture.shape[0])]
     else:
         sample_names = list(sample_names)
+        if len(sample_names) != mixture.shape[0]:
+            raise ValueError("sample_names length does not match mixture rows")
 
-    # validate state→type mapping is injective (each state belongs to one type)
-    state_to_type: dict[str, str] = {}
-    for ct, cs in zip(cell_type_labels, cell_state_labels):
-        if cs in state_to_type and state_to_type[cs] != ct:
-            raise ValueError(f"Cell state '{cs}' belongs to multiple cell types")
-        state_to_type[cs] = ct
-
-    if len(set(cell_type_labels)) > len(set(cell_state_labels)):
-        raise ValueError("More cell types than cell states")
+    if key is not None and key not in set(ct_list):
+        raise ValueError(f"key '{key}' not found in cell_type_labels")
 
     # validate inputs
     validate_input(reference, "reference")
     validate_input(mixture, "mixture")
 
+    # Optionally strip Ensembl version suffixes and merge duplicate mixture columns
+    # BEFORE computing bulk outlier fractions.
+    if strip_ensembl_version:
+        ref_gene_names_proc: list[str] = [_strip_ensembl_suffix(g) for g in ref_gene_names]
+        mix_gene_names_proc: Sequence[str] = [_strip_ensembl_suffix(g) for g in mixture_gene_names]
+        mixture, mix_gene_names_proc = _merge_duplicate_genes(
+            mixture, mix_gene_names_proc, "mixture"
+        )
+    else:
+        ref_gene_names_proc = list(ref_gene_names)
+        mix_gene_names_proc = list(mixture_gene_names)
+
     # Compute bulk outlier mask without copying mixture yet; combine with gene
     # intersection below so mixture is column-sliced once.
     mix_keep = _bulk_outlier_keep_mask(mixture, outlier_cut, outlier_fraction)
     mix_keep_idx = np.flatnonzero(mix_keep)
-    mixture_gene_names_t = tuple(mixture_gene_names[i] for i in mix_keep_idx)
+    mixture_gene_names_t = tuple(mix_gene_names_proc[i] for i in mix_keep_idx)
 
     # Collapse reference M -> K_states BEFORE gene slicing so large scRNA-seq
     # atlases never pay a full (M, G) column-slice copy. Exact because all
     # cell_state_labels are non-None strings and reference >= 0 (validated above).
     print("Collapsing reference by cell state and cell type...")
-    ref_cs_all, cs_names = collapse(reference, cell_state_labels)
+    ref_cs_all, cs_names = collapse(reference, cs_list)
+
+    if strip_ensembl_version:
+        ref_cs_all_merged, ref_gene_names_final = _merge_duplicate_genes(
+            ref_cs_all, ref_gene_names_proc, "reference"
+        )
+        assert isinstance(ref_cs_all_merged, np.ndarray)
+        ref_cs_all = ref_cs_all_merged
+    else:
+        ref_gene_names_final = tuple(ref_gene_names_proc)
 
     # remove all-zero genes from reference
-    ref_gene_names_arr = np.array(list(ref_gene_names), dtype=object)
+    ref_gene_names_arr = np.array(ref_gene_names_final, dtype=object)
     nonzero_genes = ref_cs_all.sum(axis=0) > 0
     ref_gene_names_arr = ref_gene_names_arr[nonzero_genes]
     nonzero_ref_idx = np.flatnonzero(nonzero_genes)
@@ -411,13 +537,41 @@ def new_prism(
     mix_set = set(mixture_gene_names_t)
     shared = sorted(ref_set & mix_set)  # sorted for determinism
     if len(shared) == 0:
+        if not strip_ensembl_version:
+            stripped_shared = {_strip_ensembl_suffix(g) for g in ref_set} & {
+                _strip_ensembl_suffix(g) for g in mix_set
+            }
+            if len(stripped_shared) > 0:
+                raise ValueError(
+                    "No shared genes between reference and mixture. Stripping Ensembl "
+                    f"version suffixes would match {len(stripped_shared)} genes; "
+                    "pass strip_ensembl_version=True."
+                )
         raise ValueError("No shared genes between reference and mixture")
     if len(shared) < 100:
-        warnings.warn(
-            f"Only {len(shared)} genes shared between reference and mixture; "
-            "check gene name format.",
-            stacklevel=2,
-        )
+        if not strip_ensembl_version:
+            stripped_shared = {_strip_ensembl_suffix(g) for g in ref_set} & {
+                _strip_ensembl_suffix(g) for g in mix_set
+            }
+            if len(stripped_shared) > len(shared):
+                warnings.warn(
+                    f"Only {len(shared)} genes shared between reference and mixture; "
+                    "stripping Ensembl version suffixes would match "
+                    f"{len(stripped_shared)} genes. Pass strip_ensembl_version=True.",
+                    stacklevel=2,
+                )
+            else:
+                warnings.warn(
+                    f"Only {len(shared)} genes shared between reference and mixture; "
+                    "check gene name format.",
+                    stacklevel=2,
+                )
+        else:
+            warnings.warn(
+                f"Only {len(shared)} genes shared between reference and mixture; "
+                "check gene name format.",
+                stacklevel=2,
+            )
     print(f"Aligning reference and mixture on {len(shared)} shared genes...")
 
     ref_gene_to_idx = {g: int(nonzero_ref_idx[i]) for i, g in enumerate(ref_gene_names_arr)}
@@ -431,7 +585,7 @@ def new_prism(
 
     # Derive cell types by summing collapsed states
     # (exact because state -> type is injective, validated above).
-    ct_names_list = list(dict.fromkeys(cell_type_labels))
+    ct_names_list = list(dict.fromkeys(ct_list))
     ct_names = tuple(ct_names_list)
     cs_to_idx = {cs: i for i, cs in enumerate(cs_names)}
     states_by_ct: dict[str, list[str]] = {ct: [] for ct in ct_names}

@@ -237,6 +237,46 @@ class TestGetExpStat:
                 rtol=1e-5,
             )
 
+    def test_duplicate_cell_state_names_both_cell_types(self):
+        sc_dat = np.array([[10.0, 2.0], [3.0, 8.0], [5.0, 5.0]], dtype=np.float64)
+        with pytest.raises(ValueError, match=r"shared_state.*'A'.*'B'"):
+            get_exp_stat(
+                sc_dat,
+                cell_type_labels=["A", "B", "A"],
+                cell_state_labels=["shared_state", "shared_state", "a_other"],
+            )
+
+    def test_csr_array_matches_dense(self):
+        import scipy.sparse
+
+        rng = np.random.default_rng(123)
+        dense = rng.poisson(2.0, size=(24, 15)).astype(np.float64)
+        dense[dense.sum(axis=1) == 0, 0] = 1.0
+        cell_types = ["A"] * 12 + ["B"] * 12
+        gene_names = tuple(f"g{i}" for i in range(15))
+
+        stat_dense = get_exp_stat(dense, cell_types, gene_names=gene_names, cell_count_cutoff=3)
+        stat_csr_arr = get_exp_stat(
+            scipy.sparse.csr_array(dense.astype(np.float32)),
+            cell_types,
+            gene_names=gene_names,
+            cell_count_cutoff=3,
+        )
+        assert set(stat_csr_arr) == set(stat_dense)
+        for ct in stat_dense:
+            np.testing.assert_allclose(
+                stat_csr_arr[ct]["min_lfc"].to_numpy(),
+                stat_dense[ct]["min_lfc"].to_numpy(),
+                atol=1e-6,
+                rtol=1e-6,
+            )
+            np.testing.assert_allclose(
+                stat_csr_arr[ct]["pval_up_min"].to_numpy(),
+                stat_dense[ct]["pval_up_min"].to_numpy(),
+                atol=1e-6,
+                rtol=1e-5,
+            )
+
     def test_get_exp_reuses_cached_z_ng_mal(self, monkeypatch):
         from scprism.new_prism import new_prism
         from scprism.run_prism import run_prism

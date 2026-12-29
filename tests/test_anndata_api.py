@@ -3,32 +3,73 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import Any
 
 import numpy as np
 import pandas as pd
 import pytest
+import scipy.sparse as sp
 
+import scprism.anndata_api as anndata_api
 from scprism.anndata_api import new_prism_from_adata, scprism_to_adata
 from scprism.types import EmbeddingResult, JointPost, Prism, RefPhi, SCPrism, ThetaPost
 
 
 @dataclass
+class FakeRaw:
+    X: Any
+    var_names: tuple[str, ...]
+
+
+class FakeBackedCSR:
+    """Duck-typed backed CSR dataset that forbids full materialization."""
+
+    def __init__(self, mat: sp.csr_matrix) -> None:
+        self._mat = mat.tocsr()
+        self.shape = self._mat.shape
+        self.dtype = self._mat.dtype
+
+    def __array__(self, dtype: Any = None) -> np.ndarray:
+        raise AssertionError("must not materialize whole backed matrix")
+
+    def __getitem__(self, idx: Any) -> sp.csr_matrix:
+        return self._mat[idx]
+
+
+class FakeBackedDense:
+    """Duck-typed backed dense dataset that forbids full materialization."""
+
+    def __init__(self, arr: np.ndarray) -> None:
+        self._arr = np.asarray(arr)
+        self.shape = self._arr.shape
+        self.dtype = self._arr.dtype
+
+    def __array__(self, dtype: Any = None) -> np.ndarray:
+        raise AssertionError("must not materialize whole backed matrix")
+
+    def __getitem__(self, idx: Any) -> np.ndarray:
+        return self._arr[idx]
+
+
+@dataclass
 class FakeAnnData:
-    X: np.ndarray
+    X: Any
     obs: pd.DataFrame
     var_names: tuple[str, ...]
     obs_names: tuple[str, ...]
-    layers: dict[str, np.ndarray] = field(default_factory=dict)
+    layers: dict[str, Any] = field(default_factory=dict)
+    raw: FakeRaw | None = None
     obsm: dict[str, object] = field(default_factory=dict)
     uns: dict[str, object] = field(default_factory=dict)
 
-    def copy(self) -> "FakeAnnData":
+    def copy(self) -> FakeAnnData:
         return FakeAnnData(
             X=self.X.copy(),
             obs=self.obs.copy(),
             var_names=tuple(self.var_names),
             obs_names=tuple(self.obs_names),
             layers={k: v.copy() for k, v in self.layers.items()},
+            raw=self.raw,
             obsm=dict(self.obsm),
             uns=dict(self.uns),
         )
@@ -196,6 +237,249 @@ class TestNewPrismFromAdata:
             sparse_prism.phi_cell_type.phi, dense_prism.phi_cell_type.phi, rtol=1e-12
         )
         np.testing.assert_allclose(sparse_prism.mixture.toarray(), dense_prism.mixture, rtol=1e-12)
+
+    @pytest.mark.parametrize("dtype", [np.float32, np.int32])
+    def test_sparse_reference_preserves_native_dtype(
+        self, monkeypatch: pytest.MonkeyPatch, dtype: type[np.number[Any]]
+    ) -> None:
+        reference_adata, mixture_adata = _make_reference_and_mixture()
+        reference_adata.X = sp.csr_matrix(reference_adata.X.astype(dtype))
+        mixture_adata.X = sp.csr_matrix(mixture_adata.X.astype(dtype))
+
+        captured: dict[str, Any] = {}
+
+        def _fake_new_prism(**kwargs: Any) -> str:
+            captured.update(kwargs)
+            return "ok"
+
+        monkeypatch.setattr(anndata_api, "new_prism", _fake_new_prism)
+        result = new_prism_from_adata(reference_adata, mixture_adata, cell_type_key="cell_type")
+        assert result == "ok"
+        assert sp.issparse(captured["reference"])
+        assert captured["reference"].format == "csr"
+        assert captured["reference"].dtype == dtype
+        assert sp.issparse(captured["mixture"])
+        assert captured["mixture"].format == "csr"
+        assert captured["mixture"].dtype == dtype
+
+    def test_use_raw_reads_raw_x_and_var_names(self) -> None:
+        reference_adata, mixture_adata = _make_reference_and_mixture()
+        raw_x = reference_adata.X.copy()
+        raw_genes = reference_adata.var_names
+        # Corrupt main X and subset var_names to prove raw is actually used.
+        reference_adata.X = np.full((4, 2), 0.1)
+        reference_adata.var_names = ("bad1", "bad2")
+        reference_adata.raw = FakeRaw(X=raw_x, var_names=raw_genes)
+
+        prism = new_prism_from_adata(
+            reference_adata,
+            mixture_adata,
+            cell_type_key="cell_type",
+            cell_state_key="cell_state",
+            use_raw=True,
+            outlier_cut=0.9,
+        )
+        assert prism.gene_names == raw_genes
+        assert prism.mixture.shape == (2, 120)
+
+    def test_use_raw_errors(self) -> None:
+        reference_adata, mixture_adata = _make_reference_and_mixture()
+        with pytest.raises(ValueError, match="reference_adata.raw is None"):
+            new_prism_from_adata(
+                reference_adata,
+                mixture_adata,
+                cell_type_key="cell_type",
+                use_raw=True,
+            )
+        reference_adata.raw = FakeRaw(
+            X=reference_adata.X.copy(), var_names=reference_adata.var_names
+        )
+        with pytest.raises(
+            ValueError, match="Cannot specify both use_raw=True and reference_layer"
+        ):
+            new_prism_from_adata(
+                reference_adata,
+                mixture_adata,
+                cell_type_key="cell_type",
+                use_raw=True,
+                reference_layer="counts",
+            )
+
+    def test_reference_and_mixture_layers_override_counts_layer(self) -> None:
+        reference_adata, mixture_adata = _make_reference_and_mixture()
+        reference_adata.layers["ref_raw"] = reference_adata.X.copy()
+        reference_adata.layers["wrong"] = np.full_like(reference_adata.X, 0.2)
+        mixture_adata.layers["mix_raw"] = mixture_adata.X.copy()
+        mixture_adata.layers["wrong"] = np.full_like(mixture_adata.X, 0.2)
+        reference_adata.X = np.full_like(reference_adata.X, 0.1)
+        mixture_adata.X = np.full_like(mixture_adata.X, 0.1)
+
+        prism = new_prism_from_adata(
+            reference_adata,
+            mixture_adata,
+            cell_type_key="cell_type",
+            counts_layer="wrong",
+            reference_layer="ref_raw",
+            mixture_layer="mix_raw",
+            outlier_cut=0.9,
+        )
+        assert prism.mixture.shape == (2, 120)
+
+    def test_raw_counts_guard_rejects_log1p_with_actionable_hints(self) -> None:
+        reference_adata, mixture_adata = _make_reference_and_mixture()
+        reference_adata.raw = FakeRaw(
+            X=reference_adata.X.copy(), var_names=reference_adata.var_names
+        )
+        reference_adata.layers["raw_counts"] = reference_adata.X.copy()
+        reference_adata.X = np.log1p(reference_adata.X)
+
+        with pytest.raises(ValueError, match="appears log-normalized") as exc_info:
+            new_prism_from_adata(
+                reference_adata,
+                mixture_adata,
+                cell_type_key="cell_type",
+            )
+        msg = str(exc_info.value)
+        assert "use_raw=True" in msg
+        assert "reference_layer=..." in msg
+        assert "raw_counts" in msg
+
+        # Bypass with check_raw_counts=False
+        prism = new_prism_from_adata(
+            reference_adata,
+            mixture_adata,
+            cell_type_key="cell_type",
+            check_raw_counts=False,
+            outlier_cut=0.9,
+        )
+        assert prism.mixture.shape == (2, 120)
+
+    def test_raw_counts_guard_allows_integer_floats_and_rsem_counts(self) -> None:
+        reference_adata, mixture_adata = _make_reference_and_mixture()
+        # Integer-valued floats with max = 10.0 (< 20) must be allowed.
+        int_ref = np.minimum(reference_adata.X, 10.0).astype(np.float64)
+        reference_adata.X = int_ref
+        prism_int = new_prism_from_adata(
+            reference_adata,
+            mixture_adata,
+            cell_type_key="cell_type",
+            outlier_cut=0.9,
+        )
+        assert prism_int.mixture.shape == (2, 120)
+
+        # Fractional floats (e.g. RSEM expected counts) with max >= 20.0 must be allowed.
+        rsem_ref = reference_adata.X.astype(np.float64) + 0.25
+        rsem_ref[0, 0] = 25.5
+        reference_adata.X = rsem_ref
+        prism_rsem = new_prism_from_adata(
+            reference_adata,
+            mixture_adata,
+            cell_type_key="cell_type",
+            outlier_cut=0.9,
+        )
+        assert prism_rsem.mixture.shape == (2, 120)
+
+    @pytest.mark.parametrize("backed_kind", ["csr", "dense"])
+    def test_backed_adata_matches_in_memory(self, backed_kind: str) -> None:
+        reference_adata, mixture_adata = _make_reference_and_mixture()
+        mem_prism = new_prism_from_adata(
+            reference_adata,
+            mixture_adata,
+            cell_type_key="cell_type",
+            cell_state_key="cell_state",
+            outlier_cut=0.9,
+        )
+        if backed_kind == "csr":
+            backed_ref = FakeAnnData(
+                X=FakeBackedCSR(sp.csr_matrix(reference_adata.X)),
+                obs=reference_adata.obs.copy(),
+                var_names=reference_adata.var_names,
+                obs_names=reference_adata.obs_names,
+            )
+            backed_mix = FakeAnnData(
+                X=FakeBackedCSR(sp.csr_matrix(mixture_adata.X)),
+                obs=mixture_adata.obs.copy(),
+                var_names=mixture_adata.var_names,
+                obs_names=mixture_adata.obs_names,
+            )
+        else:
+            backed_ref = FakeAnnData(
+                X=FakeBackedDense(reference_adata.X),
+                obs=reference_adata.obs.copy(),
+                var_names=reference_adata.var_names,
+                obs_names=reference_adata.obs_names,
+            )
+            backed_mix = FakeAnnData(
+                X=FakeBackedDense(mixture_adata.X),
+                obs=mixture_adata.obs.copy(),
+                var_names=mixture_adata.var_names,
+                obs_names=mixture_adata.obs_names,
+            )
+
+        backed_prism = new_prism_from_adata(
+            backed_ref,
+            backed_mix,
+            cell_type_key="cell_type",
+            cell_state_key="cell_state",
+            chunk_size=2,
+            outlier_cut=0.9,
+        )
+        if backed_kind == "csr":
+            assert sp.issparse(backed_prism.mixture)
+            assert backed_prism.mixture.format == "csr"
+            np.testing.assert_array_equal(backed_prism.mixture.toarray(), mem_prism.mixture)
+        else:
+            np.testing.assert_array_equal(backed_prism.mixture, mem_prism.mixture)
+        np.testing.assert_allclose(
+            backed_prism.phi_cell_state.phi, mem_prism.phi_cell_state.phi, rtol=0.0, atol=0.0
+        )
+        np.testing.assert_allclose(
+            backed_prism.phi_cell_type.phi, mem_prism.phi_cell_type.phi, rtol=0.0, atol=0.0
+        )
+
+    def test_backed_reference_raw_counts_guard_catches_log_normalized(self) -> None:
+        reference_adata, mixture_adata = _make_reference_and_mixture()
+        reference_adata.X = FakeBackedCSR(sp.csr_matrix(np.log1p(reference_adata.X)))
+        with pytest.raises(ValueError, match="appears log-normalized"):
+            new_prism_from_adata(
+                reference_adata,
+                mixture_adata,
+                cell_type_key="cell_type",
+                chunk_size=2,
+            )
+
+    def test_backed_reference_disambiguate_states_matches_in_memory(self) -> None:
+        reference_adata, mixture_adata = _make_reference_and_mixture()
+        # Same state name "shared" appears under both cell types A and B.
+        reference_adata.obs["cell_state"] = ["shared", "unique_a", "shared", "unique_b"]
+        mem_prism = new_prism_from_adata(
+            reference_adata,
+            mixture_adata,
+            cell_type_key="cell_type",
+            cell_state_key="cell_state",
+            disambiguate_states=True,
+            outlier_cut=0.9,
+        )
+        backed_ref = FakeAnnData(
+            X=FakeBackedCSR(sp.csr_matrix(reference_adata.X)),
+            obs=reference_adata.obs.copy(),
+            var_names=reference_adata.var_names,
+            obs_names=reference_adata.obs_names,
+        )
+        backed_prism = new_prism_from_adata(
+            backed_ref,
+            mixture_adata,
+            cell_type_key="cell_type",
+            cell_state_key="cell_state",
+            disambiguate_states=True,
+            chunk_size=2,
+            outlier_cut=0.9,
+        )
+        assert backed_prism.map == mem_prism.map
+        assert backed_prism.phi_cell_state.cell_names == mem_prism.phi_cell_state.cell_names
+        np.testing.assert_allclose(
+            backed_prism.phi_cell_state.phi, mem_prism.phi_cell_state.phi, rtol=0.0, atol=0.0
+        )
 
 
 class TestScprismToAdata:
