@@ -565,3 +565,108 @@ def test_embedding_does_not_leak_torch_chunk_size_into_numpy_backend():
     )
     assert res.control_param["backend_used"] == "InstaPrismBackend"
     assert "chunk_size" not in res.control_param["inference_options"]
+
+
+def test_eta_prior_rejects_non_finite_and_duplicate_columns():
+    scp, eta_true, _ = _make_tumor_result()
+    nan_eta = eta_true.copy()
+    nan_eta[0, 0] = np.nan
+    with pytest.raises(ValueError, match="non-finite"):
+        learn_embedding(scp, eta_prior=nan_eta, cycle=1)
+
+    inf_eta = eta_true.copy()
+    inf_eta[0, 0] = np.inf
+    with pytest.raises(ValueError, match="non-finite"):
+        learn_embedding(scp, eta_prior=inf_eta, cycle=1)
+
+    dup_cols = list(scp.prism.gene_names)
+    dup_cols[1] = dup_cols[0]
+    dup_df = pd.DataFrame(eta_true, index=["p-a", "p-b"], columns=dup_cols)
+    with pytest.raises(ValueError, match="duplicate"):
+        learn_embedding(scp, eta_prior=dup_df, cycle=1)
+
+    bad_cols = list(scp.prism.gene_names)
+    bad_cols[0] = "unknown-gene"
+    bad_df = pd.DataFrame(eta_true, index=["p-a", "p-b"], columns=bad_cols)
+    with pytest.raises(ValueError, match="match scprism gene names"):
+        learn_embedding(scp, eta_prior=bad_df, cycle=1)
+
+
+def test_theta_env_rejects_non_finite():
+    scp, eta_true, _ = _make_tumor_result()
+    assert scp.posterior_theta_f is not None
+    theta_nan = scp.posterior_theta_f.theta.copy()
+    theta_nan[0, 1] = np.nan
+    scp.posterior_theta_f = ThetaPost(
+        theta=theta_nan,
+        theta_cv=scp.posterior_theta_f.theta_cv,
+        sample_names=scp.posterior_theta_f.sample_names,
+        cell_names=scp.posterior_theta_f.cell_names,
+    )
+    with pytest.raises(ValueError, match="non-finite"):
+        learn_embedding(scp, eta_prior=eta_true, cycle=1)
+
+
+def test_nmf_skips_initialization_when_em_result_provided(monkeypatch):
+    scp, eta_true, _ = _make_tumor_result()
+    initial = learn_embedding(
+        scp,
+        eta_prior=eta_true,
+        cycle=1,
+        method="fixed_point",
+        backend="numpy",
+        inference_options=dict(max_iter=10),
+        optimization_options=dict(max_iter=5),
+    )
+
+    class FailNMF:
+        def __init__(self, **kwargs):
+            raise AssertionError("NMF must not be invoked when em_result is provided")
+
+    monkeypatch.setattr(embedding_mod, "NMF", FailNMF)
+    monkeypatch.setattr(embedding_mod, "MiniBatchNMF", FailNMF)
+
+    resumed = learn_embedding_nmf(
+        scp,
+        n_programs=2,
+        cycle=1,
+        method="fixed_point",
+        backend="numpy",
+        inference_options=dict(max_iter=10),
+        optimization_options=dict(max_iter=5),
+        em_result=initial,
+    )
+    assert resumed.eta.shape == initial.eta.shape
+    np.testing.assert_array_equal(resumed.eta_prior, initial.eta_prior)
+    assert np.isfinite(resumed.eta).all()
+
+
+def test_merge_k_zero_and_single_sample_with_n_jobs():
+    from scprism.joint_post import merge_k
+
+    cell_map = {"T": ("T1", "T2"), "E": ("E1",)}
+    state_names = ("T1", "T2", "E1")
+    gene_names = ("g0", "g1", "g2")
+
+    for n_samples in (0, 1):
+        Z = np.arange(n_samples * 3 * 3, dtype=np.float64).reshape(n_samples, 3, 3)
+        theta = np.full((n_samples, 3), 1.0 / 3.0, dtype=np.float64)
+        sample_names = tuple(f"s{i}" for i in range(n_samples))
+        jp = JointPost(
+            Z=Z,
+            theta=theta,
+            theta_cv=np.zeros_like(theta),
+            constant=0.0,
+            sample_names=sample_names,
+            gene_names=gene_names,
+            cell_names=state_names,
+        )
+        merged = merge_k(jp, cell_map, n_jobs=4)
+        assert merged.Z is not None
+        assert merged.Z.shape == (n_samples, 3, 2)
+        assert merged.theta.shape == (n_samples, 2)
+        if n_samples == 1:
+            np.testing.assert_allclose(merged.Z[:, :, 0], Z[:, :, 0] + Z[:, :, 1])
+            np.testing.assert_allclose(merged.Z[:, :, 1], Z[:, :, 2])
+            np.testing.assert_allclose(merged.theta[:, 0], 2.0 / 3.0)
+            np.testing.assert_allclose(merged.theta[:, 1], 1.0 / 3.0)

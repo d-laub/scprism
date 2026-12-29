@@ -75,6 +75,14 @@ def rcgminu(
     fmin = f
     ifn = 1
     ig = 0
+    if n == 0:
+        return {
+            "par": bvec,
+            "value": fmin,
+            "counts": [ifn, ig],
+            "convergence": 0,
+            "message": "Zero-length parameter vector",
+        }
     oldstep = 0.8
     fdiff = np.nan
     cycle = 0

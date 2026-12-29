@@ -42,8 +42,11 @@ def _normalize_eta_prior(
     pseudo_min: float,
 ) -> tuple[np.ndarray, tuple[str, ...]]:
     if isinstance(eta_prior, pd.DataFrame):
+        if eta_prior.columns.has_duplicates:
+            raise ValueError("eta_prior DataFrame columns must not contain duplicate gene names")
+        gene_set = set(gene_names)
         missing = [g for g in gene_names if g not in eta_prior.columns]
-        extra = [g for g in eta_prior.columns if g not in gene_names]
+        extra = [g for g in eta_prior.columns if g not in gene_set]
         if missing or extra:
             raise ValueError("eta_prior DataFrame columns must match scprism gene names")
         program_names = tuple(str(v) for v in eta_prior.index)
@@ -58,6 +61,8 @@ def _normalize_eta_prior(
         raise ValueError("eta_prior gene dimension must match scprism result")
     if eta.shape[0] == 0:
         raise ValueError("eta_prior must contain at least one tumor program")
+    if not np.isfinite(eta).all():
+        raise ValueError("eta_prior contains non-finite values")
     if np.any(eta < 0):
         raise ValueError("eta_prior contains negative values")
     return norm_to_one(eta, pseudo_min), program_names
@@ -71,6 +76,8 @@ def _theta_env_from_result(theta_f: ThetaPost, reference: RefTumor) -> np.ndarra
             raise ValueError(f"final theta is missing non-malignant cell type {cell_name!r}")
         idxs.append(theta_names.index(cell_name))
     theta_env = theta_f.theta[:, idxs]
+    if not np.isfinite(theta_env).all():
+        raise ValueError("non-malignant theta contains non-finite values")
     row_sums = theta_env.sum(axis=1)
     if np.any(row_sums > 1.0 + 1e-8):
         raise ValueError("non-malignant theta rows sum to more than one")
@@ -497,6 +504,22 @@ def learn_embedding_nmf(
     if n_programs <= 0:
         raise ValueError("n_programs must be positive")
     reference, _ = _require_tumor_result(scp_result)
+    if em_result is not None:
+        return learn_embedding(
+            scp_result=scp_result,
+            eta_prior=None,
+            cycle=cycle,
+            method=method,
+            backend=backend,
+            inference_options=inference_options,
+            optimization_options=optimization_options,
+            em_result=em_result,
+            compute_elbo=compute_elbo,
+            compute_cv=compute_cv,
+            cv_inference_options=cv_inference_options,
+            n_jobs=n_jobs,
+            progress=progress,
+        )
     ctrl = nmf_control if nmf_control is not None else NMFControl()
     nmf_cls = NMF if ctrl.solver == "full" else MiniBatchNMF
     nmf_kwargs = dict(kwargs)

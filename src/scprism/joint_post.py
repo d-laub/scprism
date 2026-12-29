@@ -126,7 +126,7 @@ def merge_k(
 
     if Z_merged is None and Z_gt is None:
         Z_arr = np.ascontiguousarray(joint_post.require_Z())
-        if n_jobs > 1 and _parallel_is_safe():
+        if n_jobs > 1 and Z_arr.shape[0] > 1 and _parallel_is_safe():
             set_numba_threads(min(n_jobs, Z_arr.shape[0]))
             numba.set_parallel_chunksize(1)
             Z_merged = _merge_z_parallel_nb(Z_arr, state_order, type_start, K_merged)

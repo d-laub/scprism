@@ -101,6 +101,76 @@ def test_update_reference_zero_malignant_reads_falls_back_to_prior():
     np.testing.assert_allclose(ref_upd.psi_mal.sum(axis=1), 1.0, rtol=0, atol=1e-14)
 
 
+def test_map_and_mle_handle_nan_z_gt_and_zero_length():
+    from scprism.optimization.map_optim import _FLOAT64_EPS, _FLOAT64_MAX, _rcgminu_map_nb
+    from scprism.optimization.mle_optim import _rcgminu_mle_nb
+
+    # Zero-length parameter vectors return immediately without OOB access
+    par_m, val_m, _, _, conv_m = _rcgminu_map_nb(
+        np.empty(0), np.empty(0), np.empty(0), 0.0, -0.125, 10, 0.0, 10, _FLOAT64_EPS, _FLOAT64_MAX
+    )
+    assert par_m.shape == (0,) and val_m == 0.0 and conv_m == 0
+    par_e, val_e, _, _, conv_e = _rcgminu_mle_nb(
+        np.empty((2, 0)),
+        np.empty((2, 0)),
+        np.empty((2, 0)),
+        np.zeros(2),
+        10,
+        0.0,
+        10,
+        _FLOAT64_EPS,
+        _FLOAT64_MAX,
+    )
+    assert par_e.shape == (0,) and val_e == 0.0 and conv_e == 0
+
+    # NaN entries in Z_gt are treated as 0 consistently in both objective and gradient
+    phi = np.array([[0.2, 0.3, 0.5], [0.5, 0.2, 0.3]], dtype=np.float64)
+    Z_nan = np.array([[10.0, 20.0], [np.nan, 15.0], [30.0, 25.0]], dtype=np.float64)
+    Z_zero = np.nan_to_num(Z_nan, nan=0.0)
+    psi_map_nan, val_map_nan = optimize_psi(phi, Z_nan, -0.125, {"max_iter": 20, "n_jobs": 1})
+    psi_map_zero, val_map_zero = optimize_psi(phi, Z_zero, -0.125, {"max_iter": 20, "n_jobs": 1})
+    np.testing.assert_allclose(psi_map_nan, psi_map_zero, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(val_map_nan, val_map_zero, rtol=1e-12, atol=1e-12)
+
+    psi_mle_nan, val_mle_nan, g_nan = optimize_psi_one_gamma(
+        phi, Z_nan, {"max_iter": 20, "n_jobs": 1}
+    )
+    psi_mle_zero, val_mle_zero, g_zero = optimize_psi_one_gamma(
+        phi, Z_zero, {"max_iter": 20, "n_jobs": 1}
+    )
+    np.testing.assert_allclose(psi_mle_nan, psi_mle_zero, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(g_nan, g_zero, rtol=1e-12, atol=1e-12)
+    np.testing.assert_allclose(val_mle_nan, val_mle_zero, rtol=1e-12, atol=1e-12)
+
+
+def test_update_reference_nan_malignant_row_falls_back_to_prior():
+    G = 4
+    phi_prior = np.array(
+        [[0.4, 0.3, 0.2, 0.1], [0.1, 0.2, 0.3, 0.4]],
+        dtype=np.float64,
+    )
+    ref_phi = RefPhi(
+        phi=phi_prior,
+        cell_names=("tumor", "immune"),
+        gene_names=tuple(f"G{i}" for i in range(G)),
+        pseudo_min=1e-8,
+    )
+    Z_ng_mal = np.array([[10.0, 20.0, 5.0, 5.0], [np.nan, 0.0, 0.0, 0.0]], dtype=np.float64)
+    Z_gt = np.column_stack([np.nan_to_num(Z_ng_mal).sum(axis=0), np.array([5.0, 5.0, 10.0, 15.0])])
+    ref_upd = update_reference(
+        Z=None,
+        phi_prime=ref_phi,
+        map={"tumor": ("t1",), "immune": ("i1",)},
+        key="tumor",
+        optimization_options={"max_iter": 10},
+        sample_names=("s0", "s1"),
+        Z_gt=Z_gt,
+        Z_ng_mal=Z_ng_mal,
+    )
+    assert np.all(np.isfinite(ref_upd.psi_mal))
+    np.testing.assert_allclose(ref_upd.psi_mal[1], phi_prior[0], rtol=0, atol=1e-15)
+
+
 # ---------------------------------------------------------------------------
 # Guard 2: MAP / MLE log-sum-exp fallback when gamma peaks on zero-phi genes
 # ---------------------------------------------------------------------------

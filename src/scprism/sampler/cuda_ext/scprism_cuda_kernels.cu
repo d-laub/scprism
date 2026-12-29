@@ -1025,7 +1025,6 @@ __global__ void instaprism_shared_fp_kernel(
 
     const T* x_row = x_ng + static_cast<size_t>(n) * g_cnt;
     const int g_padded = ((g_cnt + blockDim.x - 1) / blockDim.x) * blockDim.x;
-    int n_ret_seen = 0;
 
     for (int iter = 0; iter < max_iter; ++iter) {
         for (int k = tid; k < k_cnt; k += blockDim.x) s_acc[k] = 0.0;
@@ -1116,7 +1115,6 @@ __global__ void instaprism_tumor_fp_kernel(
     const T* x_row = x_ng + static_cast<size_t>(n) * g_cnt;
     const T* mal_row = psi_mal_ng + static_cast<size_t>(n) * g_cnt;
     const int g_padded = ((g_cnt + blockDim.x - 1) / blockDim.x) * blockDim.x;
-    int n_ret_seen = 0;
 
     for (int iter = 0; iter < max_iter; ++iter) {
         for (int k = tid; k < k_cnt; k += blockDim.x) s_acc[k] = 0.0;
@@ -1219,7 +1217,6 @@ __global__ void instaprism_conditional_fp_kernel(
     const T* x_row = x_ng + static_cast<size_t>(n) * g_cnt;
     const T* df_row = denom_fixed_ng + static_cast<size_t>(n) * g_cnt;
     const int g_padded = ((g_cnt + blockDim.x - 1) / blockDim.x) * blockDim.x;
-    int n_ret_seen = 0;
 
     for (int iter = 0; iter < max_iter; ++iter) {
         for (int k = tid; k < k_free; k += blockDim.x) s_acc[k] = 0.0;

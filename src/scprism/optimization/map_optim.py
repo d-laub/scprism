@@ -192,7 +192,7 @@ def _map_eval_with_softmax_nb(
                 v = 0.0
             w_out[i] = v
             s += v
-        lse = stab_pos + math.log(s)
+        lse = stab_pos + math.log(s) if s > 0.0 else 0.0
     log_likelihood = z_dot_phi_log + z_dot_gamma - Z_sum_clean * lse
     log_prior = prior_num * g_sq
     return -(log_likelihood + log_prior), s
@@ -250,6 +250,8 @@ def _rcgminu_map_nb(
     pass, and uses zero-copy buffer swaps throughout the CG loop and line search.
     """
     n = phi_t.shape[0]
+    if n == 0:
+        return np.zeros(0), 0.0, 0, 0, 0
     maxfeval = round(math.sqrt(n + 1) * maxit)
     tol = n * (n * eps) if tol_ctrl == 0.0 else tol_ctrl
     cyclimit = min(2.5 * n, 10.0 + math.sqrt(n))
@@ -319,8 +321,9 @@ def _rcgminu_map_nb(
 
             # Fused gradient (reusing w_cur / s_cur from the last fn eval: zero
             # exp() calls) + Dai-Yuan / Hestenes-Stiefel dot products + c = g.
+            inv_s = 1.0 / s_cur if s_cur > 0.0 else 0.0
             g1, g2, gradsqr = _grad_and_dots_nb(
-                Z_gt_t, Z_t_t, w_cur, 1.0 / s_cur, prior_num, par_saved, t, c, g
+                Z_clean, Z_sum_clean, w_cur, inv_s, prior_num, par_saved, t, c, g
             )
 
             g3 = 1.0
@@ -533,7 +536,7 @@ def optimize_psi(
             )
         Z_gt_c = np.ascontiguousarray(Z_gt, dtype=np.float64)
         Z_t_c = np.ascontiguousarray(Z_t, dtype=np.float64)
-        if n_jobs > 1 and not _parallel_is_safe():
+        if n_jobs <= 1 or T <= 1 or not _parallel_is_safe():
             opt_gamma, values = _optimize_psi_batch_serial_nb(
                 phi_c,
                 phi_log_c,
@@ -564,13 +567,15 @@ def optimize_psi(
     else:
 
         def _run_one(t: int) -> dict:
+            with np.errstate(divide="ignore"):
+                phi_t_log = np.log(phi[t])
             return rcgminu(
                 par=np.zeros(G),
                 fn=log_posterior_gamma,
                 gr=log_posterior_gamma_grad,
                 control=ctrl,
                 phi_t=phi[t],
-                phi_t_log=np.log(phi[t]),
+                phi_t_log=phi_t_log,
                 Z_gt_t=Z_gt[:, t],
                 Z_t_t=float(Z_t[t]),
                 prior_num=prior_num,
