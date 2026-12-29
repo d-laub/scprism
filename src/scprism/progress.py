@@ -15,7 +15,7 @@ def iter_progress(
     total: int | None = None,
     desc: str | None = None,
 ) -> Iterator[T]:
-    """Wrap an iterable in tqdm when enabled; otherwise return it unchanged."""
+    """Wrap an iterable in tqdm when enabled; otherwise yield its items unchanged."""
     if not enabled:
         yield from iterable
         return
@@ -26,4 +26,5 @@ def iter_progress(
         yield from iterable
         return
 
-    yield from tqdm(iterable, total=total, desc=desc)
+    with tqdm(iterable, total=total, desc=desc) as pbar:
+        yield from pbar

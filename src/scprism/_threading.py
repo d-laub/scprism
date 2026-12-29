@@ -11,9 +11,11 @@ macOS-specific; ``.github/workflows/equivalence.yml`` has carried
 ``ubuntu-latest``.
 
 ``workqueue`` avoids OpenMP entirely and costs about 16% against ``omp``
-(``run_all_theta_only`` at GBM scale, ``n_jobs=10``: 998 ms -> 1159 ms), so it
-is worth taking only when Torch is actually in the process -- which is what
-``pin_threading_layer`` decides.
+(``run_all_theta_only`` at GBM scale, ``n_jobs=10``: 998 ms -> 1159 ms), so
+``pin_threading_layer`` selects it whenever Torch is already loaded or
+installed in the environment (``importlib.util.find_spec("torch")``). Checking
+only ``sys.modules`` would leave ``omp`` frozen if a caller imports ``scprism``
+first and ``torch`` later in the same process.
 
 """
 
@@ -40,7 +42,7 @@ def pin_threading_layer() -> str:
     ``import torch`` -> a one-thread call -> ``config.THREADING_LAYER =
     "workqueue"`` -> an eight-thread call still segfaults: the one-thread call
     already locked in ``omp`` and the assignment did nothing. That is why this
-    is called once from ``scprism/__init__.py`` rather than at the eleven
+    is called once from ``scprism/__init__.py`` rather than at individual
     ``set_num_threads`` call sites, where the first one to run would decide for
     all the others.
 
@@ -54,7 +56,7 @@ def pin_threading_layer() -> str:
         return "unavailable"
 
     try:
-        current: str = str(numba.threading_layer())
+        current: str = str(getattr(numba, "threading_layer")())
     except ValueError:
         pass  # not initialized yet -- the case we exist for
     else:
@@ -72,17 +74,18 @@ def pin_threading_layer() -> str:
 
     if (
         ("torch" in sys.modules or importlib.util.find_spec("torch") is not None)
-        and numba.config.THREADING_LAYER in _OVERRIDABLE
+        and getattr(numba.config, "THREADING_LAYER") in _OVERRIDABLE
     ):
-        numba.config.THREADING_LAYER = "workqueue"
+        setattr(numba.config, "THREADING_LAYER", "workqueue")
 
     try:
         numba.get_num_threads()  # initializes, and thereby freezes, the choice
-        return str(numba.threading_layer())
+        return str(getattr(numba, "threading_layer")())
     except Exception:  # pragma: no cover - e.g. NUMBA_THREADING_LAYER=tbb, no tbb
         # Importing scprism must not fail over this; whatever is wrong will
         # surface with Numba's own error on the first parallel call.
         return "uninitialized"
+
 
 def set_numba_threads(n_jobs: int) -> int:
     """Set Numba's thread count, clamped to what this process actually has.
@@ -101,7 +104,7 @@ def set_numba_threads(n_jobs: int) -> int:
     """
     import numba
 
-    ceiling = int(numba.config.NUMBA_NUM_THREADS)
+    ceiling = int(getattr(numba.config, "NUMBA_NUM_THREADS"))
     capped = max(1, min(int(n_jobs), ceiling))
     numba.set_num_threads(capped)
     return capped
